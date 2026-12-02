@@ -209548,16 +209548,17 @@ var FindingFilter = class {
     }
     let inBlockComment = false;
     return !lines.some(({ text: text4 }, index) => {
-      let source = text4.trim();
-      const opensComment = source.startsWith("/*");
+      const source = text4.trim();
+      let cursor = 0;
       if (index === 0 && source.startsWith("*")) inBlockComment = true;
-      if (inBlockComment || opensComment) {
-        const closing = source.indexOf("*/", opensComment ? 2 : 0);
+      while (inBlockComment || source.startsWith("/*", cursor)) {
+        const closing = source.indexOf("*/", cursor + (inBlockComment ? 0 : 2));
         inBlockComment = closing === -1;
         if (inBlockComment) return false;
-        source = source.slice(closing + 2).trimStart();
+        cursor = closing + 2;
+        while (cursor < source.length && /\s/u.test(source[cursor])) cursor++;
       }
-      return !this.isBlankBraceOrCommentLine(source);
+      return !this.isBlankBraceOrCommentLine(source.slice(cursor));
     });
   }
   isBlankBraceOrCommentLine(line2) {

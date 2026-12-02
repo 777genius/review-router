@@ -119,6 +119,126 @@ describe('LegacyReviewProjectionPolicyAdapter', () => {
     ]);
   });
 
+  const paymentChange = [
+    '/** Applies the payment policy. */',
+    '',
+    'const canFulfill = payment.status !== "succeeded";',
+    '',
+  ];
+  it.each([
+    {
+      label: 'verified code in range',
+      verified: true,
+      end: 4,
+      lines: paymentChange,
+      kept: true,
+    },
+    {
+      label: 'unverified range',
+      verified: false,
+      end: 4,
+      lines: paymentChange,
+      kept: false,
+    },
+    {
+      label: 'code after the verified range',
+      verified: true,
+      end: 2,
+      lines: paymentChange,
+      kept: false,
+    },
+    {
+      label: 'range far beyond the current diff',
+      verified: true,
+      end: Number.MAX_SAFE_INTEGER,
+      lines: paymentChange,
+      kept: false,
+    },
+    {
+      label: 'verified comment only',
+      verified: true,
+      end: 4,
+      lines: [
+        '/**',
+        '   Only confirmed payments can be fulfilled.',
+        '   Notes for settlement.',
+        ' */',
+      ],
+      kept: false,
+    },
+    {
+      label: 'code after consecutive block comments',
+      verified: true,
+      end: 4,
+      lines: [
+        '/* billing */ /* policy */ return payment.status !== "succeeded";',
+        '}',
+        '',
+        '',
+      ],
+      kept: true,
+    },
+    {
+      label: 'consecutive block comments only',
+      verified: true,
+      end: 4,
+      lines: ['/* billing */ /* policy */', '}', '', ''],
+      kept: false,
+    },
+    {
+      label: 'consecutive block comments continuing across lines',
+      verified: true,
+      end: 4,
+      lines: ['/* billing */ /* policy', 'Notes for settlement.', '*/', '}'],
+      kept: false,
+    },
+    {
+      label: 'consecutive block comments before a string literal',
+      verified: true,
+      end: 4,
+      lines: ['/* billing */ /* policy */ "/* literal */";', '}', '', ''],
+      kept: true,
+    },
+  ])(
+    'checks the lines of an OCR finding with $label',
+    async ({ verified, end, lines, kept }) => {
+      const finding = candidate({
+        providerIds: ['ocr'],
+        category: 'bug',
+        anchorVerified: verified,
+        startLine: 1,
+        line: 1,
+        endLine: end,
+        title: 'Failed payments are treated as successful',
+        message:
+          'The inverted condition fulfills orders even when payment failed.',
+      });
+      const patch = ['@@ -0,0 +1,4 @@', ...lines.map((line) => `+${line}`)].join(
+        '\n'
+      );
+      const selected = await adapter.selectCurrent({
+        findings: [finding],
+        revisionFiles: [{ ...revisionFile(), patch }],
+        diff: `diff --git a/src/service.ts b/src/service.ts\n+++ b/src/service.ts\n${patch}`,
+        limits: REVIEW_PROJECTION_ABSOLUTE_LIMITS,
+      });
+
+      if (kept) {
+        expect(selected).toEqual([
+          expect.objectContaining({
+            line: 1,
+            startLine: 1,
+            endLine: 4,
+            anchorVerified: true,
+            severity: FindingSeverity.Major,
+          }),
+        ]);
+      } else {
+        expect(selected).toEqual([]);
+      }
+    }
+  );
+
   it('keeps unconfirmed bugs in summary without publishing them inline', async () => {
     const guarded = new LegacyReviewProjectionPolicyAdapter({
       ...DEFAULT_CONFIG,

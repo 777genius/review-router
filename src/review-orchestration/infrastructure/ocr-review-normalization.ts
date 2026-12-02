@@ -11,7 +11,10 @@
  */
 
 import type { Finding, Severity } from '../../types';
-import type { OcrNativeComment } from './ocr-review-outcome-contract';
+import type {
+  OcrNativeComment,
+  OcrSeverityInputIssue,
+} from './ocr-review-outcome-contract';
 
 /**
  * Bounds of the current consumer evidence contract (plan 56, §8.2):
@@ -112,6 +115,10 @@ export function verifyOcrSpan(input: {
 
 export type OcrFindingSkipReason = 'invalid_native_finding';
 
+export type OcrNativeSeverityCounts = Readonly<
+  Record<OcrSeverityInputIssue | 'classified' | 'unknown', number>
+>;
+
 export type OcrNormalizationDiagnostics = Readonly<{
   /** Per-item skips: kept out of findings with provider_warning flags. */
   skipped: readonly {
@@ -120,6 +127,8 @@ export type OcrNormalizationDiagnostics = Readonly<{
   }[];
   /** Bounded local diagnostic codes for partial quality flags. */
   reasons: readonly string[];
+  /** Counts of native input, including any individually skipped findings. */
+  nativeSeverityCounts: OcrNativeSeverityCounts;
   /** True when at least one reason or skip makes the result partial (§8.2).
    * The adapter decides how far that escalates: an unverified span alone
    * stays advisory. */
@@ -138,12 +147,12 @@ export class OcrOutputTooLargeError extends Error {
   }
 }
 
-const SEVERITY_MAP: Readonly<Record<string, Severity>> = {
-  critical: 'critical',
-  high: 'major',
-  medium: 'minor',
-  low: 'minor',
-};
+const SEVERITY_MAP = new Map<string, Severity>([
+  ['critical', 'critical'],
+  ['high', 'major'],
+  ['medium', 'minor'],
+  ['low', 'minor'],
+]);
 
 /** Safe repository-relative path, or null when unusable (§8.2). */
 export function normalizeOcrRepoPath(raw: string): string | null {
@@ -201,11 +210,32 @@ export function normalizeOcrFindings(input: {
   const findings: Finding[] = [];
   const skipped: { index: number; reason: OcrFindingSkipReason }[] = [];
   const reasons = new Set<string>();
+  const nativeSeverityCounts = {
+    classified: 0,
+    missing: 0,
+    null: 0,
+    wrongType: 0,
+    empty: 0,
+    unknown: 0,
+  };
   const assignedPaths = input.assignedPaths
     ? new Set(input.assignedPaths)
     : undefined;
 
   input.comments.forEach((comment, index) => {
+    const mappedSeverity = SEVERITY_MAP.get(comment.severity ?? '');
+    if (mappedSeverity !== undefined) {
+      nativeSeverityCounts.classified++;
+    } else {
+      const issue =
+        comment.severityInputIssue ??
+        (comment.severity === null
+          ? 'null'
+          : comment.severity === ''
+            ? 'empty'
+            : 'unknown');
+      nativeSeverityCounts[issue]++;
+    }
     const path = normalizeOcrRepoPath(comment.path);
     const content = comment.content.trim();
     if (
@@ -253,9 +283,6 @@ export function normalizeOcrFindings(input: {
       reasons.add('unverified_native_span');
     }
 
-    const mappedSeverity = comment.severity
-      ? SEVERITY_MAP[comment.severity]
-      : undefined;
     const severity: Severity = mappedSeverity ?? 'minor';
     if (mappedSeverity === undefined) {
       // Explicit conservative adapter fallback (§8.2), never a blocker.
@@ -311,6 +338,7 @@ export function normalizeOcrFindings(input: {
     diagnostics: Object.freeze({
       skipped: Object.freeze(skipped),
       reasons: Object.freeze([...reasons].sort()),
+      nativeSeverityCounts: Object.freeze(nativeSeverityCounts),
       partialFlagsRequired: reasons.size > 0 || skipped.length > 0,
     }),
   });

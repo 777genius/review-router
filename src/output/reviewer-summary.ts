@@ -2407,19 +2407,21 @@ function compactFindingPresentation(
   finding: Pick<ReviewerSummaryFinding, 'title' | 'message'>,
   locale: ReviewerSummaryLocale
 ): { readonly title: string; readonly excerpt: string } {
-  const paragraph = plainInlineCode(findingParagraph(finding.message));
+  const body = plainInlineCode(findingParagraph(finding.message));
   const originalTitle = plainInlineCode(singleLineText(finding.title).trim());
-  const firstSentence = (value: string) => {
+  const paragraph = body.text;
+  const firstSentence = (preview: PlainPreviewText) => {
     const sentences = new Intl.Segmenter(locale, {
       granularity: 'sentence',
-    }).segment(value);
-    return sentences[Symbol.iterator]().next().value?.segment.trim() ?? value;
+    }).segment(preview.sentenceInput);
+    const first = sentences[Symbol.iterator]().next().value;
+    return preview.text.slice(0, first?.segment.length).trim();
   };
   // Some adapters derive a title from the message, stripping Markdown and
   // truncating at their wire limit. Compare content without punctuation so
   // display can recover operators from the intact body without changing IDs.
   const comparable = (value: string) => value.replace(/[^\p{L}\p{N}]/gu, '');
-  const titleKey = comparable(originalTitle);
+  const titleKey = comparable(originalTitle.text);
   const paragraphKey = comparable(paragraph);
   const firstLineKey = comparable(
     finding.message.split(/\r\n|\r|\n/u).find((line) => line.trim()) ?? ''
@@ -2427,20 +2429,17 @@ function compactFindingPresentation(
   const derived =
     titleKey.length > 0 &&
     (titleKey === paragraphKey ||
-      titleKey === comparable(firstSentence(paragraph)) ||
+      titleKey === comparable(firstSentence(body)) ||
       (titleKey === firstLineKey && paragraphKey.startsWith(titleKey)) ||
-      (Array.from(originalTitle).length > 120 &&
+      (Array.from(originalTitle.text).length > 120 &&
         paragraphKey.startsWith(titleKey)));
   const title =
-    plainExcerpt(
-      firstSentence(derived ? paragraph : originalTitle),
-      120,
-      locale
-    ) || '…';
+    plainExcerpt(firstSentence(derived ? body : originalTitle), 120, locale) ||
+    '…';
   // A clipped title can end halfway through an expression. Continue after its
   // complete sentence, rather than presenting the leftover fragment as prose.
   // The full sentence remains available in the finding details.
-  const consumed = title.endsWith('…') ? firstSentence(paragraph) : title;
+  const consumed = title.endsWith('…') ? firstSentence(body) : title;
   const remaining =
     derived && paragraph.startsWith(consumed)
       ? paragraph.slice(consumed.length).trimStart()
@@ -2448,10 +2447,16 @@ function compactFindingPresentation(
   return { title, excerpt: plainExcerpt(remaining, 320, locale) };
 }
 
-/** Plain preview text: remove matched code delimiters, retaining operators. */
-function plainInlineCode(value: string): string {
+type PlainPreviewText = {
+  readonly text: string;
+  readonly sentenceInput: string;
+};
+
+/** Remove matched code delimiters and hide code punctuation from sentence segmentation. */
+function plainInlineCode(value: string): PlainPreviewText {
   const ticks = Array.from(value.matchAll(/`+/g));
-  let result = '';
+  let text = '';
+  let sentenceInput = '';
   let cursor = 0;
   for (let index = 0; index < ticks.length; index++) {
     const opening = ticks[index]!;
@@ -2464,13 +2469,27 @@ function plainInlineCode(value: string): string {
         candidate > index && tick[0].length === opening[0].length
     );
     if (closing < 0) continue;
-    result +=
-      value.slice(cursor, opening.index!) +
-      value.slice(opening.index! + opening[0].length, ticks[closing]!.index!);
+    const prefix = value.slice(cursor, opening.index!);
+    const code = value.slice(
+      opening.index! + opening[0].length,
+      ticks[closing]!.index!
+    );
+    text += prefix + code;
+    // Keep UTF-16 offsets aligned with the displayed text.
+    sentenceInput +=
+      prefix +
+      code.replace(/\p{Sentence_Terminal}/gu, (char) =>
+        'x'.repeat(char.length)
+      );
     cursor = ticks[closing]!.index! + ticks[closing]![0].length;
     index = closing;
   }
-  return result + value.slice(cursor);
+  const suffix = value.slice(cursor);
+  return {
+    text: text + suffix,
+    // Normalized producer titles and plain prose can also contain bare !=/!==.
+    sentenceInput: (sentenceInput + suffix).replace(/!(?==)/gu, 'x'),
+  };
 }
 
 function findingParagraph(message: string): string {

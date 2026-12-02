@@ -439,6 +439,16 @@ unverified quote. Such an advisory observation can satisfy an exact-revision
 evidence. Provider, source and path gates are unchanged, and inline anchors and
 suggested patches still require a unique verified span.
 
+The finding filter considers the fully mapped, verified multiline span when its
+first line is a comment, blank or closing brace. A range with code survives this
+heuristic and keeps its exact placement. Each contributor must verify the same
+span after deduplication.
+
+Managed OCR acceptance logs count classified, missing, null, wrong-type, empty
+and unknown severity inputs, including native comments skipped during
+normalization. The diagnostic carries counts only. Unclassified severities on
+accepted findings still cause partial normalization.
+
 ### Unknown review-request outcomes
 
 An incomplete review with a closed `effect_unknown`, `dispatch_started` or

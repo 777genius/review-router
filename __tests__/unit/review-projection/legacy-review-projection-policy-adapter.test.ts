@@ -142,6 +142,13 @@ describe('LegacyReviewProjectionPolicyAdapter', () => {
       kept: false,
     },
     {
+      label: 'range far beyond the current diff',
+      verified: true,
+      end: Number.MAX_SAFE_INTEGER,
+      code: true,
+      kept: false,
+    },
+    {
       label: 'verified comment only',
       verified: true,
       end: 4,

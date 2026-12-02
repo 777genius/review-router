@@ -101,6 +101,13 @@ describe('verifyOcrSpan (verified span vs authorized HEAD)', () => {
     ).toEqual({ verified: true, startLine: 1, endLine: 1 });
     expect(
       verifyOcrSpan({
+        comment: comment({ startLine: 1, endLine: Number.MAX_SAFE_INTEGER }),
+        headContent: content,
+        diffPositions: new Map([[1, 2]]),
+      })
+    ).toEqual({ verified: true, startLine: 1, endLine: 1 });
+    expect(
+      verifyOcrSpan({
         comment: comment({ existingCode: null }),
         headContent: content,
       })

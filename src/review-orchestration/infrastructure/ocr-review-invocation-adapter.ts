@@ -63,6 +63,7 @@ import { normalizeReviewObservation } from './review-observation-normalizer';
 import {
   OCR_NORMALIZATION_LIMITS,
   OcrOutputTooLargeError,
+  type OcrNativeSeverityCounts,
 } from './ocr-review-normalization';
 import {
   OCR_OUTCOME_SCHEMA_VERSION,
@@ -156,6 +157,7 @@ export type OcrReviewAcceptanceDiagnostic = Readonly<{
   skippedFindingCount: number;
   uncoveredPathCount: number;
   nativeCommentCount: number;
+  nativeSeverityCounts: OcrNativeSeverityCounts;
   normalizedFindingCount: number;
 }>;
 
@@ -1131,6 +1133,8 @@ export class OcrReviewInvocationAdapter implements PreparedReviewInvocationPort 
         skippedFindingCount: accepted.normalized.diagnostics.skipped.length,
         uncoveredPathCount: accepted.uncoveredPaths.length,
         nativeCommentCount: accepted.native.comments.length,
+        nativeSeverityCounts:
+          accepted.normalized.diagnostics.nativeSeverityCounts,
         normalizedFindingCount: accepted.normalized.findings.length,
       });
     } catch {

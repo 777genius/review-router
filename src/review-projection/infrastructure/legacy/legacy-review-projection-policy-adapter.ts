@@ -122,8 +122,16 @@ export class LegacyReviewProjectionPolicyAdapter
     const consensus = this.consensus.filter(deduped, {
       retainBelowAgreement: true,
     });
+    const contributorsFor = (finding: Finding) => {
+      const memberIds = new Set(finding.sourceFindingIds);
+      return query.findings.filter((candidate) =>
+        memberIds.has(candidate.sourceFindingId)
+      );
+    };
     const filtered = new FindingFilter().filter(consensus, query.diff, {
       allowUnanchoredFindings: true,
+      isVerifiedAnchor: (finding) =>
+        hasVerifiedLegacyAnchor(finding, contributorsFor(finding)),
       isProducerClassifiedBug: (finding) => {
         const sourceIds = finding.sourceFindingIds ?? [];
         return (
@@ -135,10 +143,7 @@ export class LegacyReviewProjectionPolicyAdapter
 
     return filtered.map((finding) => {
       const metadata = finding as FindingWithProjectionMetadata;
-      const memberIds = new Set(finding.sourceFindingIds);
-      const contributors = query.findings.filter((candidate) =>
-        memberIds.has(candidate.sourceFindingId)
-      );
+      const contributors = contributorsFor(finding);
       const representative =
         contributors.find(
           (candidate) =>
@@ -151,23 +156,7 @@ export class LegacyReviewProjectionPolicyAdapter
       const requiresVerifiedAnchor = contributors.some(
         (candidate) => candidate.anchorVerified !== undefined
       );
-      // Legacy dedup may union nearby ranges and retain only one source's
-      // suggestion. A union is not proof for that replacement: every source
-      // must agree with the final exact range before it can remain inline.
-      const anchorVerified =
-        finding.startLine !== undefined &&
-        finding.endLine !== undefined &&
-        contributors.every(
-          (candidate) =>
-            candidate.anchorVerified === true &&
-            candidate.filePath === finding.file &&
-            candidate.startLine === finding.startLine &&
-            candidate.endLine === finding.endLine
-        ) &&
-        (!finding.suggestion ||
-          contributors.some(
-            (candidate) => candidate.suggestion === finding.suggestion
-          ));
+      const anchorVerified = hasVerifiedLegacyAnchor(finding, contributors);
       const selected = {
         ...representative,
         sourceFindingId: representative.sourceFindingId,
@@ -785,6 +774,31 @@ function lifecycleKindForSummary(
     default:
       return null;
   }
+}
+
+function hasVerifiedLegacyAnchor(
+  finding: Finding,
+  contributors: readonly CurrentFindingCandidate[]
+): boolean {
+  // Dedup can union nearby ranges. Require every source to prove the exact
+  // resulting span, and require the suggestion to come from a proven source.
+  return (
+    contributors.length > 0 &&
+    contributors.length === finding.sourceFindingIds?.length &&
+    finding.startLine !== undefined &&
+    finding.endLine !== undefined &&
+    contributors.every(
+      (candidate) =>
+        candidate.anchorVerified === true &&
+        candidate.filePath === finding.file &&
+        candidate.startLine === finding.startLine &&
+        candidate.endLine === finding.endLine
+    ) &&
+    (!finding.suggestion ||
+      contributors.some(
+        (candidate) => candidate.suggestion === finding.suggestion
+      ))
+  );
 }
 
 function toLegacyFinding(

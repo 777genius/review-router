@@ -810,6 +810,24 @@ describe('compact summary publication contract', () => {
     expect(markdown).toContain(message);
   });
 
+  it.each([
+    ['the status !== paid check', 'the status !== paid check'],
+    ['the `status !== paid` check', 'the status !== paid check'],
+    ['the `error! Retry` label', 'the error! Retry label'],
+  ])('keeps %s whole in a derived summary headline', (expression, plain) => {
+    const title = `Inverting ${plain} allows failed payments. Use the success-only condition.`;
+    const message = `Inverting ${expression} allows failed payments. Use the success-only condition.`;
+    const markdown = renderReviewerSummaryMarkdown({
+      language: 'en',
+      metrics,
+      findings: [{ ...finding, title, message }],
+    });
+    const visible = outsideDetails(markdown);
+
+    expect(visible).toContain(`Inverting ${plain} allows failed payments.**`);
+    expect(visible).toContain('\n\nUse the success-only condition.');
+  });
+
   it.each(['en', 'zh'])(
     'bounds independent long titles at word boundaries in %s without dropping the body',
     (language) => {

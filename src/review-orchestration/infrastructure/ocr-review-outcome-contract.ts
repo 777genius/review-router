@@ -542,6 +542,8 @@ export function classifyOcrReviewOutcome(
 /* Native managed review result (jsonOutput + reviewrouter_outcome)     */
 /* ------------------------------------------------------------------ */
 
+export type OcrSeverityInputIssue = 'missing' | 'null' | 'wrongType' | 'empty';
+
 export type OcrNativeComment = Readonly<{
   path: string;
   content: string;
@@ -551,6 +553,7 @@ export type OcrNativeComment = Readonly<{
   endLine: number | null;
   category: string | null;
   severity: string | null;
+  severityInputIssue?: OcrSeverityInputIssue;
 }>;
 
 export type OcrNativeManifest = Readonly<{
@@ -594,6 +597,13 @@ function optionalInt(value: unknown): number | null {
 
 function optionalText(value: unknown): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+function severityInputIssue(value: unknown): OcrSeverityInputIssue | undefined {
+  if (value === undefined) return 'missing';
+  if (value === null) return 'null';
+  if (typeof value !== 'string') return 'wrongType';
+  return value.length === 0 ? 'empty' : undefined;
 }
 
 function sameSha(observed: unknown, expected: string): boolean {
@@ -722,6 +732,10 @@ export function parseOcrNativeReviewResult(
           });
           return;
         }
+        const severity = Object.hasOwn(comment, 'severity')
+          ? comment.severity
+          : undefined;
+        const issue = severityInputIssue(severity);
         comments.push(
           Object.freeze({
             path: typeof comment.path === 'string' ? comment.path : '',
@@ -731,7 +745,8 @@ export function parseOcrNativeReviewResult(
             startLine: optionalInt(comment.start_line),
             endLine: optionalInt(comment.end_line),
             category: optionalText(comment.category),
-            severity: optionalText(comment.severity),
+            severity: optionalText(severity),
+            ...(issue === undefined ? {} : { severityInputIssue: issue }),
             // Native thinking is intentionally never captured (§8.2).
           })
         );

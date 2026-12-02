@@ -31,6 +31,8 @@ export class FindingFilter {
     diffContent: string,
     options: {
       readonly allowUnanchoredFindings?: boolean;
+      /** Confirm the exact span against authorized HEAD and current diff evidence. */
+      readonly isVerifiedAnchor?: (finding: Finding) => boolean;
       /** Trust a producer's bug classification over suggestion/code-quality text heuristics. */
       readonly isProducerClassifiedBug?: (finding: Finding) => boolean;
     } = {}
@@ -54,21 +56,25 @@ export class FindingFilter {
         finding.endLine === undefined;
       const producerClassifiedBug =
         options.isProducerClassifiedBug?.(finding) === true;
-      const action = this.shouldFilter(
-        finding,
-        diffContent,
-        unanchored,
-        producerClassifiedBug
-      );
+      // Invalid anchors take precedence over every keep/downgrade rule.
+      let lineFilterReason: string | undefined;
+      if (!unanchored && this.hasInvalidLineNumber(finding)) {
+        lineFilterReason = 'invalid/suspicious line number';
+      } else if (
+        !unanchored &&
+        this.isLineNumberIssue(finding, diffContent, options.isVerifiedAnchor)
+      ) {
+        lineFilterReason = 'line number points to blank/brace/comment';
+      }
+      const action = lineFilterReason
+        ? 'filter'
+        : this.shouldFilter(finding, diffContent, producerClassifiedBug);
 
       if (action === 'filter') {
         stats.filtered++;
-        const reason = this.getFilterReason(
-          finding,
-          diffContent,
-          unanchored,
-          producerClassifiedBug
-        );
+        const reason =
+          lineFilterReason ??
+          this.getFilterReason(finding, diffContent, producerClassifiedBug);
         stats.reasons[reason] = (stats.reasons[reason] || 0) + 1;
         if (stats.filteredExamples.length < 5) {
           stats.filteredExamples.push(
@@ -123,19 +129,8 @@ export class FindingFilter {
   private shouldFilter(
     finding: Finding,
     diffContent: string,
-    unanchored = false,
     producerClassifiedBug = false
   ): 'filter' | 'downgrade' | 'keep' {
-    // Filter invalid anchors before any keep/downgrade rule. Otherwise a
-    // finding can still fail later when GitHub rejects the review comment line.
-    if (!unanchored && this.hasInvalidLineNumber(finding)) {
-      return 'filter';
-    }
-
-    if (!unanchored && this.isLineNumberIssue(finding, diffContent)) {
-      return 'filter';
-    }
-
     // Filter: Documentation/markdown files should only flag broken links or security
     if (this.isDocumentationFile(finding.file)) {
       if (this.isStyleOrFormattingIssue(finding)) {
@@ -228,15 +223,8 @@ export class FindingFilter {
   private getFilterReason(
     finding: Finding,
     diffContent: string,
-    unanchored = false,
     producerClassifiedBug = false
   ): string {
-    if (!unanchored && this.hasInvalidLineNumber(finding)) {
-      return 'invalid/suspicious line number';
-    }
-    if (!unanchored && this.isLineNumberIssue(finding, diffContent)) {
-      return 'line number points to blank/brace/comment';
-    }
     if (
       this.isDocumentationFile(finding.file) &&
       this.isStyleOrFormattingIssue(finding)
@@ -1008,7 +996,11 @@ export class FindingFilter {
     return false;
   }
 
-  private isLineNumberIssue(finding: Finding, diffContent: string): boolean {
+  private isLineNumberIssue(
+    finding: Finding,
+    diffContent: string,
+    isVerifiedAnchor?: (finding: Finding) => boolean
+  ): boolean {
     if (!finding.line) {
       return false; // No line number to check
     }
@@ -1021,41 +1013,55 @@ export class FindingFilter {
 
     const patchLike =
       diffContent.includes('@@') || diffContent.includes('diff --git ');
-    const mappedLine = this.findNewFileLineInDiff(
-      finding.file,
-      finding.line,
-      diffContent
-    );
+    if (!patchLike) {
+      // Legacy fallback for tests/plain snippets that pass raw code instead of a patch.
+      const line = diffContent.split('\n')[finding.line - 1];
+      return line !== undefined && this.isBlankBraceOrCommentLine(line.trim());
+    }
 
-    if (patchLike && mappedLine === null) {
+    const { file, line, startLine, endLine } = finding;
+    const inspectSpan =
+      line === startLine &&
+      endLine !== undefined &&
+      Number.isSafeInteger(endLine) &&
+      endLine > line &&
+      isVerifiedAnchor?.(finding) === true;
+    const lines = this.findNewFileLinesInDiff(
+      file,
+      diffContent,
+      line,
+      inspectSpan ? endLine : line
+    );
+    if (lines[0]?.line !== line) {
       return false; // Cannot prove the line is wrong from this patch.
     }
-
-    if (!patchLike && mappedLine === null) {
-      // Legacy fallback for tests/plain snippets that pass raw code instead of a patch.
-      const lines = diffContent.split('\n');
-      const lineIndex = finding.line - 1;
-
-      if (lineIndex < 0 || lineIndex >= lines.length) {
-        return false; // Line number out of bounds
+    if (!this.isBlankBraceOrCommentLine(lines[0].text.trim())) return false;
+    if (
+      !inspectSpan ||
+      lines.length !== endLine - line + 1 ||
+      !lines.every((mapped, index) => mapped.line === line + index)
+    ) {
+      return true;
+    }
+    let inBlockComment = false;
+    return !lines.some(({ text }, index) => {
+      let source = text.trim();
+      const opensComment = source.startsWith('/*');
+      // A verified span may begin within a doc comment.
+      if (index === 0 && source.startsWith('*')) inBlockComment = true;
+      if (inBlockComment || opensComment) {
+        const closing = source.indexOf('*/', opensComment ? 2 : 0);
+        inBlockComment = closing === -1;
+        if (inBlockComment) return false;
+        source = source.slice(closing + 2).trimStart();
       }
-
-      return this.isBlankBraceOrCommentLine(
-        lines[lineIndex].trim(),
-        finding.line
-      );
-    }
-
-    if (mappedLine === null) {
-      return false;
-    }
-
-    return this.isBlankBraceOrCommentLine(mappedLine.trim(), finding.line);
+      return !this.isBlankBraceOrCommentLine(source);
+    });
   }
 
-  private isBlankBraceOrCommentLine(line: string, lineNumber: number): boolean {
+  private isBlankBraceOrCommentLine(line: string): boolean {
     // Check if the line is just a closing brace, blank, or comment
-    if (
+    return (
       line === '' ||
       line === '}' ||
       line === '};' ||
@@ -1064,21 +1070,16 @@ export class FindingFilter {
       line.startsWith('//') ||
       line.startsWith('/*') ||
       line.startsWith('*')
-    ) {
-      logger.debug(
-        `Line ${lineNumber} is blank/brace/comment, likely incorrect line number`
-      );
-      return true;
-    }
-
-    return false;
+    );
   }
 
-  private findNewFileLineInDiff(
+  private findNewFileLinesInDiff(
     file: string,
-    lineNumber: number,
-    diffContent: string
-  ): string | null {
+    diffContent: string,
+    startLine: number,
+    endLine: number
+  ): { line: number; text: string }[] {
+    const lines: { line: number; text: string }[] = [];
     let currentFile: string | null = null;
     let newLine: number | null = null;
 
@@ -1106,24 +1107,21 @@ export class FindingFilter {
         continue;
       }
 
-      if (rawLine.startsWith('---') || rawLine.startsWith('+++')) {
-        continue;
-      }
-
       if (rawLine.startsWith('-')) {
         continue;
       }
 
       if (rawLine.startsWith('+') || rawLine.startsWith(' ')) {
-        const lineText = rawLine.slice(1);
-        if (newLine === lineNumber) {
-          return lineText;
+        if (newLine > endLine) break;
+        if (newLine >= startLine) {
+          lines.push({ line: newLine, text: rawLine.slice(1) });
         }
+        if (newLine === endLine) break;
         newLine++;
       }
     }
 
-    return null;
+    return lines;
   }
 
   /**

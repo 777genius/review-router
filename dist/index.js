@@ -146515,33 +146515,32 @@ function plainExcerpt(value, maxChars, locale) {
   return boundary > 0 ? `${value.slice(0, boundary).trimEnd()}\u2026` : "";
 }
 function compactFindingPresentation(finding, locale) {
-  const paragraph = plainInlineCode(findingParagraph(finding.message));
+  const body2 = plainInlineCode(findingParagraph(finding.message));
   const originalTitle = plainInlineCode(singleLineText(finding.title).trim());
-  const firstSentence = (value) => {
+  const paragraph = body2.text;
+  const firstSentence = (preview) => {
     const sentences = new Intl.Segmenter(locale, {
       granularity: "sentence"
-    }).segment(value);
-    return sentences[Symbol.iterator]().next().value?.segment.trim() ?? value;
+    }).segment(preview.sentenceInput);
+    const first = sentences[Symbol.iterator]().next().value;
+    return preview.text.slice(0, first?.segment.length).trim();
   };
   const comparable = (value) => value.replace(/[^\p{L}\p{N}]/gu, "");
-  const titleKey = comparable(originalTitle);
+  const titleKey = comparable(originalTitle.text);
   const paragraphKey = comparable(paragraph);
   const firstLineKey = comparable(
     finding.message.split(/\r\n|\r|\n/u).find((line2) => line2.trim()) ?? ""
   );
-  const derived = titleKey.length > 0 && (titleKey === paragraphKey || titleKey === comparable(firstSentence(paragraph)) || titleKey === firstLineKey && paragraphKey.startsWith(titleKey) || Array.from(originalTitle).length > 120 && paragraphKey.startsWith(titleKey));
-  const title = plainExcerpt(
-    firstSentence(derived ? paragraph : originalTitle),
-    120,
-    locale
-  ) || "\u2026";
-  const consumed = title.endsWith("\u2026") ? firstSentence(paragraph) : title;
+  const derived = titleKey.length > 0 && (titleKey === paragraphKey || titleKey === comparable(firstSentence(body2)) || titleKey === firstLineKey && paragraphKey.startsWith(titleKey) || Array.from(originalTitle.text).length > 120 && paragraphKey.startsWith(titleKey));
+  const title = plainExcerpt(firstSentence(derived ? body2 : originalTitle), 120, locale) || "\u2026";
+  const consumed = title.endsWith("\u2026") ? firstSentence(body2) : title;
   const remaining = derived && paragraph.startsWith(consumed) ? paragraph.slice(consumed.length).trimStart() : paragraph;
   return { title, excerpt: plainExcerpt(remaining, 320, locale) };
 }
 function plainInlineCode(value) {
   const ticks = Array.from(value.matchAll(/`+/g));
-  let result2 = "";
+  let text4 = "";
+  let sentenceInput = "";
   let cursor = 0;
   for (let index = 0; index < ticks.length; index++) {
     const opening = ticks[index];
@@ -146553,11 +146552,25 @@ function plainInlineCode(value) {
       (tick, candidate) => candidate > index && tick[0].length === opening[0].length
     );
     if (closing < 0) continue;
-    result2 += value.slice(cursor, opening.index) + value.slice(opening.index + opening[0].length, ticks[closing].index);
+    const prefix2 = value.slice(cursor, opening.index);
+    const code = value.slice(
+      opening.index + opening[0].length,
+      ticks[closing].index
+    );
+    text4 += prefix2 + code;
+    sentenceInput += prefix2 + code.replace(
+      /\p{Sentence_Terminal}/gu,
+      (char) => "x".repeat(char.length)
+    );
     cursor = ticks[closing].index + ticks[closing][0].length;
     index = closing;
   }
-  return result2 + value.slice(cursor);
+  const suffix = value.slice(cursor);
+  return {
+    text: text4 + suffix,
+    // Normalized producer titles and plain prose can also contain bare !=/!==.
+    sentenceInput: (sentenceInput + suffix).replace(/!(?==)/gu, "x")
+  };
 }
 function findingParagraph(message) {
   const first = message.replace(/^(?:[ \t]*\r?\n)+/, "").trimEnd().split(/\r?\n\s*\r?\n/)[0] ?? "";
@@ -158534,20 +158547,16 @@ var FindingFilter = class {
     for (const finding of findings) {
       const unanchored = options.allowUnanchoredFindings === true && finding.line === 0 && finding.startLine === void 0 && finding.endLine === void 0;
       const producerClassifiedBug = options.isProducerClassifiedBug?.(finding) === true;
-      const action5 = this.shouldFilter(
-        finding,
-        diffContent,
-        unanchored,
-        producerClassifiedBug
-      );
+      let lineFilterReason;
+      if (!unanchored && this.hasInvalidLineNumber(finding)) {
+        lineFilterReason = "invalid/suspicious line number";
+      } else if (!unanchored && this.isLineNumberIssue(finding, diffContent, options.isVerifiedAnchor)) {
+        lineFilterReason = "line number points to blank/brace/comment";
+      }
+      const action5 = lineFilterReason ? "filter" : this.shouldFilter(finding, diffContent, producerClassifiedBug);
       if (action5 === "filter") {
         stats.filtered++;
-        const reason = this.getFilterReason(
-          finding,
-          diffContent,
-          unanchored,
-          producerClassifiedBug
-        );
+        const reason = lineFilterReason ?? this.getFilterReason(finding, diffContent, producerClassifiedBug);
         stats.reasons[reason] = (stats.reasons[reason] || 0) + 1;
         if (stats.filteredExamples.length < 5) {
           stats.filteredExamples.push(
@@ -158590,13 +158599,7 @@ var FindingFilter = class {
     }
     return { findings: deduplicated, stats };
   }
-  shouldFilter(finding, diffContent, unanchored = false, producerClassifiedBug = false) {
-    if (!unanchored && this.hasInvalidLineNumber(finding)) {
-      return "filter";
-    }
-    if (!unanchored && this.isLineNumberIssue(finding, diffContent)) {
-      return "filter";
-    }
+  shouldFilter(finding, diffContent, producerClassifiedBug = false) {
     if (this.isDocumentationFile(finding.file)) {
       if (this.isStyleOrFormattingIssue(finding)) {
         return "filter";
@@ -158651,13 +158654,7 @@ var FindingFilter = class {
     }
     return "keep";
   }
-  getFilterReason(finding, diffContent, unanchored = false, producerClassifiedBug = false) {
-    if (!unanchored && this.hasInvalidLineNumber(finding)) {
-      return "invalid/suspicious line number";
-    }
-    if (!unanchored && this.isLineNumberIssue(finding, diffContent)) {
-      return "line number points to blank/brace/comment";
-    }
+  getFilterReason(finding, diffContent, producerClassifiedBug = false) {
     if (this.isDocumentationFile(finding.file) && this.isStyleOrFormattingIssue(finding)) {
       return "documentation formatting";
     }
@@ -158907,7 +158904,7 @@ var FindingFilter = class {
     }
     return false;
   }
-  isLineNumberIssue(finding, diffContent) {
+  isLineNumberIssue(finding, diffContent, isVerifiedAnchor) {
     if (!finding.line) {
       return false;
     }
@@ -158915,40 +158912,44 @@ var FindingFilter = class {
       return false;
     }
     const patchLike = diffContent.includes("@@") || diffContent.includes("diff --git ");
-    const mappedLine = this.findNewFileLineInDiff(
-      finding.file,
-      finding.line,
-      diffContent
+    if (!patchLike) {
+      const line3 = diffContent.split("\n")[finding.line - 1];
+      return line3 !== void 0 && this.isBlankBraceOrCommentLine(line3.trim());
+    }
+    const { file, line: line2, startLine, endLine } = finding;
+    const inspectSpan = line2 === startLine && endLine !== void 0 && Number.isSafeInteger(endLine) && endLine > line2 && isVerifiedAnchor?.(finding) === true;
+    const lines = this.findNewFileLinesInDiff(
+      file,
+      diffContent,
+      line2,
+      inspectSpan ? endLine : line2
     );
-    if (patchLike && mappedLine === null) {
+    if (lines[0]?.line !== line2) {
       return false;
     }
-    if (!patchLike && mappedLine === null) {
-      const lines = diffContent.split("\n");
-      const lineIndex = finding.line - 1;
-      if (lineIndex < 0 || lineIndex >= lines.length) {
-        return false;
-      }
-      return this.isBlankBraceOrCommentLine(
-        lines[lineIndex].trim(),
-        finding.line
-      );
-    }
-    if (mappedLine === null) {
-      return false;
-    }
-    return this.isBlankBraceOrCommentLine(mappedLine.trim(), finding.line);
-  }
-  isBlankBraceOrCommentLine(line2, lineNumber) {
-    if (line2 === "" || line2 === "}" || line2 === "};" || line2 === "])" || line2 === "]);" || line2.startsWith("//") || line2.startsWith("/*") || line2.startsWith("*")) {
-      logger.debug(
-        `Line ${lineNumber} is blank/brace/comment, likely incorrect line number`
-      );
+    if (!this.isBlankBraceOrCommentLine(lines[0].text.trim())) return false;
+    if (!inspectSpan || lines.length !== endLine - line2 + 1 || !lines.every((mapped, index) => mapped.line === line2 + index)) {
       return true;
     }
-    return false;
+    let inBlockComment = false;
+    return !lines.some(({ text: text4 }, index) => {
+      let source = text4.trim();
+      const opensComment = source.startsWith("/*");
+      if (index === 0 && source.startsWith("*")) inBlockComment = true;
+      if (inBlockComment || opensComment) {
+        const closing = source.indexOf("*/", opensComment ? 2 : 0);
+        inBlockComment = closing === -1;
+        if (inBlockComment) return false;
+        source = source.slice(closing + 2).trimStart();
+      }
+      return !this.isBlankBraceOrCommentLine(source);
+    });
   }
-  findNewFileLineInDiff(file, lineNumber, diffContent) {
+  isBlankBraceOrCommentLine(line2) {
+    return line2 === "" || line2 === "}" || line2 === "};" || line2 === "])" || line2 === "]);" || line2.startsWith("//") || line2.startsWith("/*") || line2.startsWith("*");
+  }
+  findNewFileLinesInDiff(file, diffContent, startLine, endLine) {
+    const lines = [];
     let currentFile = null;
     let newLine = null;
     for (const rawLine of diffContent.split("\n")) {
@@ -158971,21 +158972,19 @@ var FindingFilter = class {
       if (newLine === null || currentFile !== file) {
         continue;
       }
-      if (rawLine.startsWith("---") || rawLine.startsWith("+++")) {
-        continue;
-      }
       if (rawLine.startsWith("-")) {
         continue;
       }
       if (rawLine.startsWith("+") || rawLine.startsWith(" ")) {
-        const lineText = rawLine.slice(1);
-        if (newLine === lineNumber) {
-          return lineText;
+        if (newLine > endLine) break;
+        if (newLine >= startLine) {
+          lines.push({ line: newLine, text: rawLine.slice(1) });
         }
+        if (newLine === endLine) break;
         newLine++;
       }
     }
-    return null;
+    return lines;
   }
   /**
    * Check for invalid or suspicious line numbers that will cause GitHub API errors
@@ -167975,6 +167974,12 @@ function optionalInt(value) {
 function optionalText(value) {
   return typeof value === "string" && value.length > 0 ? value : null;
 }
+function severityInputIssue(value) {
+  if (value === void 0) return "missing";
+  if (value === null) return "null";
+  if (typeof value !== "string") return "wrongType";
+  return value.length === 0 ? "empty" : void 0;
+}
 function sameSha(observed, expected) {
   return typeof observed === "string" && observed.toLowerCase() === expected.toLowerCase();
 }
@@ -168076,6 +168081,8 @@ function parseOcrNativeReviewResult(raw, admission) {
           });
           return;
         }
+        const severity = Object.hasOwn(comment, "severity") ? comment.severity : void 0;
+        const issue3 = severityInputIssue(severity);
         comments.push(
           Object.freeze({
             path: typeof comment.path === "string" ? comment.path : "",
@@ -168085,7 +168092,8 @@ function parseOcrNativeReviewResult(raw, admission) {
             startLine: optionalInt(comment.start_line),
             endLine: optionalInt(comment.end_line),
             category: optionalText(comment.category),
-            severity: optionalText(comment.severity)
+            severity: optionalText(severity),
+            ...issue3 === void 0 ? {} : { severityInputIssue: issue3 }
             // Native thinking is intentionally never captured (§8.2).
           })
         );
@@ -168181,12 +168189,12 @@ var OcrOutputTooLargeError = class extends Error {
     this.name = "OcrOutputTooLargeError";
   }
 };
-var SEVERITY_MAP = {
-  critical: "critical",
-  high: "major",
-  medium: "minor",
-  low: "minor"
-};
+var SEVERITY_MAP = /* @__PURE__ */ new Map([
+  ["critical", "critical"],
+  ["high", "major"],
+  ["medium", "minor"],
+  ["low", "minor"]
+]);
 function normalizeOcrRepoPath(raw) {
   const path40 = raw.replace(/^\.\//u, "");
   if (path40.length === 0 || path40.length > OCR_NORMALIZATION_LIMITS.maxPathChars || path40.includes("\\") || path40.includes("\0") || path40.startsWith("/") || path40.split("/").some((segment) => segment === ".." || segment === "")) {
@@ -168208,8 +168216,23 @@ function normalizeOcrFindings(input) {
   const findings = [];
   const skipped = [];
   const reasons = /* @__PURE__ */ new Set();
+  const nativeSeverityCounts = {
+    classified: 0,
+    missing: 0,
+    null: 0,
+    wrongType: 0,
+    empty: 0,
+    unknown: 0
+  };
   const assignedPaths = input.assignedPaths ? new Set(input.assignedPaths) : void 0;
   input.comments.forEach((comment, index) => {
+    const mappedSeverity = SEVERITY_MAP.get(comment.severity ?? "");
+    if (mappedSeverity !== void 0) {
+      nativeSeverityCounts.classified++;
+    } else {
+      const issue3 = comment.severityInputIssue ?? (comment.severity === null ? "null" : comment.severity === "" ? "empty" : "unknown");
+      nativeSeverityCounts[issue3]++;
+    }
     const path40 = normalizeOcrRepoPath(comment.path);
     const content = comment.content.trim();
     if (path40 === null || content.length === 0 || assignedPaths && !assignedPaths.has(path40)) {
@@ -168237,7 +168260,6 @@ function normalizeOcrFindings(input) {
     if (!span.verified && (span.reason === "content_mismatch" || span.reason === "ambiguous_match")) {
       reasons.add("unverified_native_span");
     }
-    const mappedSeverity = comment.severity ? SEVERITY_MAP[comment.severity] : void 0;
     const severity = mappedSeverity ?? "minor";
     if (mappedSeverity === void 0) {
       reasons.add("unclassified_native_severity");
@@ -168279,6 +168301,7 @@ function normalizeOcrFindings(input) {
     diagnostics: Object.freeze({
       skipped: Object.freeze(skipped),
       reasons: Object.freeze([...reasons].sort()),
+      nativeSeverityCounts: Object.freeze(nativeSeverityCounts),
       partialFlagsRequired: reasons.size > 0 || skipped.length > 0
     })
   });
@@ -241498,8 +241521,15 @@ var LegacyReviewProjectionPolicyAdapter = class {
     const consensus = this.consensus.filter(deduped, {
       retainBelowAgreement: true
     });
+    const contributorsFor = (finding) => {
+      const memberIds = new Set(finding.sourceFindingIds);
+      return query.findings.filter(
+        (candidate) => memberIds.has(candidate.sourceFindingId)
+      );
+    };
     const filtered = new FindingFilter().filter(consensus, query.diff, {
       allowUnanchoredFindings: true,
+      isVerifiedAnchor: (finding) => hasVerifiedLegacyAnchor(finding, contributorsFor(finding)),
       isProducerClassifiedBug: (finding) => {
         const sourceIds = finding.sourceFindingIds ?? [];
         return sourceIds.length > 0 && sourceIds.every((id) => producerClassifiedBugIds.has(id));
@@ -241507,10 +241537,7 @@ var LegacyReviewProjectionPolicyAdapter = class {
     }).findings;
     return filtered.map((finding) => {
       const metadata2 = finding;
-      const memberIds = new Set(finding.sourceFindingIds);
-      const contributors = query.findings.filter(
-        (candidate) => memberIds.has(candidate.sourceFindingId)
-      );
+      const contributors = contributorsFor(finding);
       const representative = contributors.find(
         (candidate) => candidate.sourceFindingId === metadata2.projectionSourceFindingId
       ) ?? contributors[0];
@@ -241520,11 +241547,7 @@ var LegacyReviewProjectionPolicyAdapter = class {
       const requiresVerifiedAnchor = contributors.some(
         (candidate) => candidate.anchorVerified !== void 0
       );
-      const anchorVerified = finding.startLine !== void 0 && finding.endLine !== void 0 && contributors.every(
-        (candidate) => candidate.anchorVerified === true && candidate.filePath === finding.file && candidate.startLine === finding.startLine && candidate.endLine === finding.endLine
-      ) && (!finding.suggestion || contributors.some(
-        (candidate) => candidate.suggestion === finding.suggestion
-      ));
+      const anchorVerified = hasVerifiedLegacyAnchor(finding, contributors);
       const selected = {
         ...representative,
         sourceFindingId: representative.sourceFindingId,
@@ -241996,6 +242019,13 @@ function lifecycleKindForSummary(state3) {
     default:
       return null;
   }
+}
+function hasVerifiedLegacyAnchor(finding, contributors) {
+  return contributors.length > 0 && contributors.length === finding.sourceFindingIds?.length && finding.startLine !== void 0 && finding.endLine !== void 0 && contributors.every(
+    (candidate) => candidate.anchorVerified === true && candidate.filePath === finding.file && candidate.startLine === finding.startLine && candidate.endLine === finding.endLine
+  ) && (!finding.suggestion || contributors.some(
+    (candidate) => candidate.suggestion === finding.suggestion
+  ));
 }
 function toLegacyFinding(finding) {
   const occurrence = "lineageId" in finding ? finding : void 0;
@@ -244772,6 +244802,7 @@ var OcrReviewInvocationAdapter = class {
         skippedFindingCount: accepted.normalized.diagnostics.skipped.length,
         uncoveredPathCount: accepted.uncoveredPaths.length,
         nativeCommentCount: accepted.native.comments.length,
+        nativeSeverityCounts: accepted.normalized.diagnostics.nativeSeverityCounts,
         normalizedFindingCount: accepted.normalized.findings.length
       });
     } catch {

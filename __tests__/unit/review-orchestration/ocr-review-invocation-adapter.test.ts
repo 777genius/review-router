@@ -1323,6 +1323,14 @@ describe('OcrReviewInvocationAdapter', () => {
       skippedFindingCount: 1,
       uncoveredPathCount: 0,
       nativeCommentCount: 2,
+      nativeSeverityCounts: {
+        classified: 0,
+        missing: 1,
+        null: 0,
+        wrongType: 0,
+        empty: 0,
+        unknown: 1,
+      },
       normalizedFindingCount: 1,
     });
     const serialized = JSON.stringify(diagnostic.mock.calls);
@@ -1618,6 +1626,59 @@ describe('OcrReviewInvocationAdapter', () => {
       'provider_warning',
       'unverified_native_span',
     ]);
+  });
+
+  it('classifies native severity input in the acceptance diagnostic without logging unrecognized text', async () => {
+    const { bridge, requests } = bridgeFixture();
+    requests.count = 1;
+    const diagnostic = jest.fn<void, [OcrReviewAcceptanceDiagnostic]>();
+    const comments = [
+      {},
+      { severity: null },
+      { severity: { value: 'private object' } },
+      { severity: '' },
+      { severity: 'private scalar' },
+      { severity: 'constructor' },
+      { severity: 'high' },
+    ].map((severity) => ({
+      path: 'calc.ts',
+      content: 'The calculation drops an input.',
+      ...severity,
+    }));
+    const { adapter, workSlot } = adapterFixture({
+      bridge,
+      acceptanceDiagnostic: diagnostic,
+      processRunner: processRunnerWriting(nativeResultBody({ comments }))
+        .runner,
+      previewRunner: previewRunner().runner,
+    });
+    const prepared = await adapter.prepare({ workSlot, attemptOrdinal: 1 });
+    const observation = await adapter.execute(executionInput(prepared));
+
+    expect(observation.qualityFlags).toEqual([
+      'context_inspection_incomplete',
+      'provider_warning',
+    ]);
+    expect(diagnostic).toHaveBeenCalledWith(
+      expect.objectContaining({
+        reasons: ['unclassified_native_severity'],
+        classificationPartial: false,
+        normalizationPartial: true,
+        normalizedFindingCount: 7,
+        uncoveredPathCount: 0,
+        nativeSeverityCounts: {
+          classified: 1,
+          missing: 1,
+          null: 1,
+          wrongType: 1,
+          empty: 1,
+          unknown: 2,
+        },
+      })
+    );
+    expect(JSON.stringify(diagnostic.mock.calls)).not.toMatch(
+      /private|constructor/
+    );
   });
 
   it('tiers a preserved filter decision to provider_warning alone', async () => {

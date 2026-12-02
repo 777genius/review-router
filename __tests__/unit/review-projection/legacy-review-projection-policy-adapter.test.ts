@@ -119,6 +119,81 @@ describe('LegacyReviewProjectionPolicyAdapter', () => {
     ]);
   });
 
+  it.each([
+    {
+      label: 'verified code in range',
+      verified: true,
+      end: 4,
+      code: true,
+      kept: true,
+    },
+    {
+      label: 'unverified range',
+      verified: false,
+      end: 4,
+      code: true,
+      kept: false,
+    },
+    {
+      label: 'code after the verified range',
+      verified: true,
+      end: 2,
+      code: true,
+      kept: false,
+    },
+    {
+      label: 'verified comment only',
+      verified: true,
+      end: 4,
+      code: false,
+      kept: false,
+    },
+  ])(
+    'checks the lines of an OCR finding with $label',
+    async ({ verified, end, code, kept }) => {
+      const finding = candidate({
+        providerIds: ['ocr'],
+        category: 'bug',
+        anchorVerified: verified,
+        startLine: 1,
+        line: 1,
+        endLine: end,
+        title: 'Failed payments are treated as successful',
+        message:
+          'The inverted condition fulfills orders even when payment failed.',
+      });
+      const patch = [
+        '@@ -0,0 +1,4 @@',
+        code ? '+/** Applies the payment policy. */' : '+/**',
+        code ? '+' : '+   Only confirmed payments can be fulfilled.',
+        code
+          ? '+const canFulfill = payment.status !== "succeeded";'
+          : '+   Notes for settlement.',
+        code ? '+' : '+ */',
+      ].join('\n');
+      const selected = await adapter.selectCurrent({
+        findings: [finding],
+        revisionFiles: [{ ...revisionFile(), patch }],
+        diff: `diff --git a/src/service.ts b/src/service.ts\n+++ b/src/service.ts\n${patch}`,
+        limits: REVIEW_PROJECTION_ABSOLUTE_LIMITS,
+      });
+
+      if (kept) {
+        expect(selected).toEqual([
+          expect.objectContaining({
+            line: 1,
+            startLine: 1,
+            endLine: 4,
+            anchorVerified: true,
+            severity: FindingSeverity.Major,
+          }),
+        ]);
+      } else {
+        expect(selected).toEqual([]);
+      }
+    }
+  );
+
   it('keeps unconfirmed bugs in summary without publishing them inline', async () => {
     const guarded = new LegacyReviewProjectionPolicyAdapter({
       ...DEFAULT_CONFIG,

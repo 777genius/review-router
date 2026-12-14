@@ -183,6 +183,15 @@ describe('protected GitLab account gateway runtime', () => {
     );
     expect(prepareAccountGatewayReviewerSession).not.toHaveBeenCalled();
   });
+  it('requires the GitLab renewal path before preparing reviewers', async () => {
+    await expect(
+      runGitLabAccountGatewayRuntime({
+        ...input,
+        renewAuthorization: undefined,
+      } as never)
+    ).rejects.toThrow('gitlab_review_runtime_input_invalid');
+    expect(prepareAccountGatewayReviewerSession).not.toHaveBeenCalled();
+  });
   it('rejects a reviewer plan that differs from the admitted provider lanes', async () => {
     jest.mocked(parseReviewReviewerPlan).mockReturnValue({
       primaryReviewerId: 'primary',

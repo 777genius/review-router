@@ -63,7 +63,9 @@ export async function runGitLabAccountGatewayRuntime(input: {
   if (
     !isAbsolute(input.workspacePath) ||
     !Number.isSafeInteger(input.workflowSchemaVersion) ||
-    input.workflowSchemaVersion < 1
+    input.workflowSchemaVersion < 1 ||
+    typeof input.renewAuthorization !== 'function' ||
+    typeof input.oidc?.getToken !== 'function'
   )
     throw new Error('gitlab_review_runtime_input_invalid');
   input.signal.throwIfAborted();

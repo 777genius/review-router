@@ -19,14 +19,20 @@ export function startGitLabManagedEntry(
   const abort = new AbortController();
   const pending = new Map<
     number,
-    { resolve: (value: unknown) => void; reject: (error: Error) => void }
+    {
+      resolve: (value: unknown) => void;
+      reject: (error: Error) => void;
+      timer: NodeJS.Timeout;
+    }
   >();
   let started = false,
     sequence = 0;
   const stop = () => {
     abort.abort();
-    for (const request of pending.values())
+    for (const request of pending.values()) {
+      clearTimeout(request.timer);
       request.reject(new Error('gitlab_runtime_parent_disconnected'));
+    }
     pending.clear();
   };
   port.onDisconnect(stop);
@@ -50,21 +56,34 @@ export function startGitLabManagedEntry(
         if (abort.signal.aborted)
           throw new Error('gitlab_runtime_parent_disconnected');
         const id = ++sequence;
-        const result = new Promise<unknown>((resolve, reject) =>
-          pending.set(id, { resolve, reject })
-        );
-        port.send({
-          type: 'renew',
-          id,
-          input: {
-            authorizationId: request.authorization.authorizationId,
-            authorizationToken: request.authorization.authorizationToken,
-            mutationEpoch: request.authorization.mutationEpoch,
-            idempotencyKey: request.idempotencyKey,
-            renewalRequestId: request.renewalRequestId,
-            requestedTtlMs: request.requestedTtlMs,
-          },
+        const result = new Promise<unknown>((resolve, reject) => {
+          const timer = setTimeout(() => {
+            pending.delete(id);
+            reject(new Error('gitlab_review_run_renewal_unavailable'));
+          }, 100_000);
+          pending.set(id, { resolve, reject, timer });
         });
+        try {
+          port.send({
+            type: 'renew',
+            id,
+            input: {
+              authorizationId: request.authorization.authorizationId,
+              authorizationToken: request.authorization.authorizationToken,
+              mutationEpoch: request.authorization.mutationEpoch,
+              idempotencyKey: request.idempotencyKey,
+              renewalRequestId: request.renewalRequestId,
+              requestedTtlMs: request.requestedTtlMs,
+            },
+          });
+        } catch {
+          const request = pending.get(id);
+          if (request) {
+            clearTimeout(request.timer);
+            pending.delete(id);
+            request.reject(new Error('gitlab_runtime_parent_disconnected'));
+          }
+        }
         return (await result) as Awaited<
           ReturnType<RuntimeInput['renewAuthorization']>
         >;
@@ -76,8 +95,20 @@ export function startGitLabManagedEntry(
         oidc: { getToken: async () => 'gitlab-protected-parent' },
         renewAuthorization,
       }).then(
-        (result) => port.send({ type: 'result', result }),
-        () => port.send({ type: 'error', code: 'gitlab_review_runtime_failed' })
+        (result) => {
+          try {
+            port.send({ type: 'result', result });
+          } catch {
+            /* Parent is gone. */
+          }
+        },
+        () => {
+          try {
+            port.send({ type: 'error', code: 'gitlab_review_runtime_failed' });
+          } catch {
+            /* Parent is gone. */
+          }
+        }
       );
       return;
     }
@@ -86,6 +117,7 @@ export function startGitLabManagedEntry(
     const request = pending.get(Number(message.id));
     if (!request) return;
     pending.delete(Number(message.id));
+    clearTimeout(request.timer);
     if (message.ok === true) request.resolve(message.value);
     else request.reject(new Error('gitlab_review_run_renewal_unavailable'));
   });
@@ -115,7 +147,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 if (require.main === module && process.send) {
   startGitLabManagedEntry({
     send: (message) => {
-      if (process.connected) process.send!(message as never);
+      if (!process.connected)
+        throw new Error('gitlab_runtime_parent_disconnected');
+      process.send!(message as never);
     },
     onMessage: (callback) => {
       process.on('message', callback);

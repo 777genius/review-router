@@ -35,7 +35,7 @@ describe('GitLab review lifecycle inventory', () => {
     expect(result.inventory.targets[0]?.disposition).toBe('human_reply');
     expect(result.revalidationTargets[0]?.hasHumanReply).toBe(true);
     const closed = createGitLabReviewLifecycleInventory({ apiUrl: 'https://reviewrouter.example', authorization: () => auth as never,
-      fetchImpl: jest.fn().mockResolvedValue(Response.json(response([{ ...thread, isResolved: true }]))) });
+      fetchImpl: jest.fn().mockImplementation(async () => Response.json(response([{ ...thread, isResolved: true }]))) });
     expect((await closed.loadForPrompt(5, head)).inventory.targets).toEqual([]);
   });
   it('does not trust stale inline positions from an earlier MR head', async () => {
@@ -48,7 +48,7 @@ describe('GitLab review lifecycle inventory', () => {
   });
   it('requires the exact prior publication receipt before confirming a resolved discussion', async () => {
     const inventory = createGitLabReviewLifecycleInventory({ apiUrl: 'https://reviewrouter.example', authorization: () => auth as never,
-      fetchImpl: jest.fn().mockResolvedValue(Response.json(response([{ ...thread, isResolved: true }]))) });
+      fetchImpl: jest.fn().mockImplementation(async () => Response.json(response([{ ...thread, isResolved: true }]))) });
     const lineageId = `rrl_${'1'.repeat(32)}`;
     const scope = { scmRepositoryIdentityId: 'identity', pullRequestNumber: 5, baseSha: auth.facts.baseSha,
       reviewedHeadSha: head, reviewRevisionHash: auth.facts.reviewRevisionHash };

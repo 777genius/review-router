@@ -18,7 +18,7 @@ import {
 } from '../../../src/review-orchestration/infrastructure/github-review-state-adapter';
 import { GitReviewRevisionMaterializer } from '../../../src/review-orchestration/infrastructure/git-review-revision-materializer';
 import { PullRequestLoader } from '../../../src/github/pr-loader';
-import { createGitLabProductionReviewSourceFactory } from '../../../src/review-orchestration/infrastructure/gitlab-production-review-source';
+import { createServerBackedGitLabReviewSourceFactory } from '../../../src/review-orchestration/infrastructure/gitlab-production-review-source';
 import { reviewMemoryBundle } from '../../helpers/review-memory-v2-fixture';
 import { prDescriptionContract } from '../../../src/control-plane/generated/review-action-v2/companion-contracts';
 import { prDescriptionExtensionV1 } from '../../../src/control-plane/generated/review-action-v2/pr-description-invocation-manifest-v1';
@@ -570,27 +570,23 @@ describe('ProductionT0ReviewRunner policy', () => {
                 }
               : gatewayInput;
         if (engine === 'gitlab') {
-          const readMetadata = jest.fn(async () => ({
-            number: 1,
-            title: pr.title,
-            body: pr.body,
-            author: pr.author,
-            draft: pr.draft,
-            labels: pr.labels,
-            baseSha,
-            mergeBaseSha: baseSha,
-            headSha,
-          }));
-          const guard = jest.fn(async () => ({
-            ...admitted.facts,
-            pullRequestState: 'open' as const,
-          }));
-          const sourceFactory = createGitLabProductionReviewSourceFactory({
-            createRevisionGuard: () => ({
-              loadCurrentRevision: guard,
-            }),
+          const readMetadata = jest.fn(async () =>
+            Response.json({
+              number: 1,
+              title: pr.title,
+              body: pr.body,
+              author: pr.author,
+              draft: pr.draft,
+              labels: pr.labels,
+              baseSha,
+              mergeBaseSha: baseSha,
+              headSha,
+            })
+          );
+          const sourceFactory = createServerBackedGitLabReviewSourceFactory({
+            apiUrl: 'https://fixture.invalid',
+            fetchImpl: readMetadata as unknown as typeof fetch,
             oidc: { getToken: async () => 'fixture-gitlab-oidc' },
-            readMetadata,
             createLifecycleInventory: () => ({
               loadForPrompt: async () =>
                 ({
@@ -619,8 +615,7 @@ describe('ProductionT0ReviewRunner policy', () => {
               repository: 'group/subgroup/project',
             })
           ).rejects.toBe(boundary);
-          expect(readMetadata).toHaveBeenCalledTimes(1);
-          expect(guard).toHaveBeenCalledTimes(3);
+          expect(readMetadata).toHaveBeenCalledTimes(4);
           expect(PullRequestLoader.prototype.load).not.toHaveBeenCalled();
           expect(
             GitHubReviewRevisionGuard.prototype.loadCurrentRevision

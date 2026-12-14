@@ -14,6 +14,7 @@ import type {
   ProductionReviewSource,
   ProductionReviewSourceFactory,
 } from './production-t0-review-runner';
+import { createGitLabReviewMetadataClient } from './gitlab-review-metadata-client';
 
 type Metadata = Pick<
   GitLabReviewInput,
@@ -28,6 +29,29 @@ type Metadata = Pick<
   | 'headSha'
 >;
 const exec = promisify(execFile);
+
+/** Use the protected SaaS read for both metadata and live revision checks. */
+export function createServerBackedGitLabReviewSourceFactory(input: {
+  readonly apiUrl: string;
+  readonly oidc: ReviewOidcTokenPort;
+  readonly createLifecycleInventory: (
+    authorization: ReviewRunAuthorization
+  ) => ProductionReviewSource['lifecycleInventory'];
+  readonly fetchImpl?: typeof fetch;
+  readonly signal?: AbortSignal;
+}): ProductionReviewSourceFactory {
+  const client = createGitLabReviewMetadataClient({
+    apiUrl: input.apiUrl,
+    ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+    ...(input.signal ? { signal: input.signal } : {}),
+  });
+  return createGitLabProductionReviewSourceFactory({
+    createRevisionGuard: client.revisionGuard,
+    readMetadata: client.readMetadata,
+    createLifecycleInventory: input.createLifecycleInventory,
+    oidc: input.oidc,
+  });
+}
 
 /** Assemble a GitLab source from the existing server-owned revision and lifecycle reads. */
 export function createGitLabProductionReviewSourceFactory(dependencies: {

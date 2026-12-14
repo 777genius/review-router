@@ -1,8 +1,7 @@
 import { spawn } from 'node:child_process';
 import { constants, generateKeyPairSync, privateDecrypt } from 'node:crypto';
-import { chown, readFile, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, chown, readFile, mkdtemp, mkdir, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer, request as httpsRequest } from 'node:https';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
@@ -26,7 +25,8 @@ if (
     const certificate = process.env.GITLAB_GATEWAY_CERT;
     const certificateKey = process.env.GITLAB_GATEWAY_CERT_KEY;
     const binary = process.env.GITLAB_GATEWAY_CODEX_BINARY;
-    if (!jobToken || !certificate || !certificateKey || !binary)
+    const buildsDirectory = process.env.CI_BUILDS_DIR;
+    if (!jobToken || !certificate || !certificateKey || !binary || buildsDirectory !== '/builds')
       throw new Error('disposable_gitlab_model_gateway_required');
     const keys = generateKeyPairSync('rsa', {
       modulusLength: 4096,
@@ -104,13 +104,18 @@ if (
     const address = relay.address();
     if (!address || typeof address === 'string')
       throw new Error('disposable_gitlab_model_gateway_unavailable');
-    const home = await mkdtemp(join(tmpdir(), 'TEST-gitlab-model-gateway-'));
+    const home = await mkdtemp(join('/tmp', 'TEST-gitlab-model-gateway-'));
     const transport = new AccountGatewayModelTransport(
       `https://127.0.0.1:${address.port}`,
       () => 'synthetic-run-capability'
     );
     const bridge = await startLocalGatewayModelTransport(transport);
+    const buildsInfo = await stat(buildsDirectory);
+    if (!buildsInfo.isDirectory() || buildsInfo.uid !== 0)
+      throw new Error('disposable_gitlab_model_gateway_required');
+    const buildsMode = buildsInfo.mode & 0o7777;
     try {
+      await chmod(buildsDirectory, buildsMode & ~0o077);
       const codexHome = join(home, '.codex');
       await mkdir(codexHome, { mode: 0o700 });
       await writeFile(join(codexHome, 'config.toml'), bridge.configuration.join('\n') + '\n', {
@@ -163,10 +168,14 @@ if (
       if (!answer.includes('UNSAFE_EVAL') || requests < 1 || !bridge.requestCount?.())
         throw new Error('disposable_gitlab_model_review_unconfirmed');
     } finally {
-      await bridge.dispose();
-      relay.closeAllConnections();
-      await new Promise<void>((resolve) => relay.close(() => resolve()));
-      await rm(home, { recursive: true, force: true });
+      try {
+        await bridge.dispose();
+        relay.closeAllConnections();
+        await new Promise<void>((resolve) => relay.close(() => resolve()));
+        await rm(home, { recursive: true, force: true });
+      } finally {
+        await chmod(buildsDirectory, buildsMode);
+      }
     }
   }, 480_000);
 });

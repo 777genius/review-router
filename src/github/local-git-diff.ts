@@ -24,13 +24,15 @@ export type LocalPullRequestDiffLoader = (
 
 export async function loadPullRequestFilesFromGit(
   baseSha: string,
-  headSha: string
+  headSha: string,
+  workspace?: string
 ): Promise<FileChange[] | null> {
   if (!GIT_OBJECT_ID.test(baseSha) || !GIT_OBJECT_ID.test(headSha)) {
     return null;
   }
 
-  const cwd = process.env.REVIEW_ROUTER_PR_WORKSPACE || process.cwd();
+  const cwd =
+    workspace ?? (process.env.REVIEW_ROUTER_PR_WORKSPACE || process.cwd());
   try {
     const range = `${baseSha}..${headSha}`;
     const [nameStatus, numstat] = await Promise.all([

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { createGitLabReviewLifecycleInventory } from '../../src/review-orchestration/infrastructure/gitlab-review-lifecycle-client';
+import { createServerBackedGitLabReviewSourceFactory } from '../../src/review-orchestration/infrastructure/gitlab-production-review-source';
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 const head = 'a'.repeat(40), threadId = 'b'.repeat(40), fingerprint = 'c'.repeat(64);
@@ -58,6 +59,18 @@ describe('GitLab review lifecycle inventory', () => {
     expect(result.resolvedObservations).toEqual([{ lineageId, trustedMarker: fingerprint, confirmed: true }]);
     const withoutReceipt = await inventory.loadCurrent({ scope, priorLineageHints, appliedResolutions: [] });
     expect(withoutReceipt.resolvedObservations).toEqual([{ lineageId, trustedMarker: fingerprint, confirmed: false }]);
+  });
+  it('does not switch lifecycle inventory to a different authorized run', async () => {
+    const fetchImpl = jest.fn();
+    const original = { ...auth, facts: { ...auth.facts, mergeBaseSha: 'e'.repeat(40) } };
+    const factory = createServerBackedGitLabReviewSourceFactory({
+      apiUrl: 'https://reviewrouter.example', oidc: { getToken: async () => 'oidc' },
+      currentAuthorization: () => ({ ...original, authorizationId: 'other-run' }) as never,
+      fetchImpl,
+    });
+    const source = await factory({ authorization: original as never, workspacePath: '/tmp/review' });
+    await expect(source.lifecycleInventory.loadForPrompt(5, head)).rejects.toThrow('review_action_v2_authorization_input_mismatch');
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
   it.each([
     { ...thread, body: 'tampered' },

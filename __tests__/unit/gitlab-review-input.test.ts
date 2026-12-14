@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadGitLabReviewInput } from '../../src/review-orchestration/infrastructure/gitlab-review-input';
 import { createGitLabProductionReviewSourceFactory } from '../../src/review-orchestration/infrastructure/gitlab-production-review-source';
+import { recoverDiffForFiles } from '../../src/utils/diff';
 
 describe('GitLab admitted review input', () => {
   let workspace: string;
@@ -99,5 +100,34 @@ describe('GitLab admitted review input', () => {
         headSha: 'c'.repeat(40),
       })
     ).rejects.toThrow('gitlab_review_input_invalid');
+  });
+
+  it('passes a real Git-quoted Unicode file through to the review batch', async () => {
+    git('config', 'core.quotePath', 'true');
+    writeFileSync(join(workspace, 'base.txt'), 'base\n');
+    git('add', '.');
+    git('commit', '-qm', 'base');
+    const baseSha = git('rev-parse', 'HEAD');
+    writeFileSync(join(workspace, 'привет.ts'), 'unsafeCall()\n');
+    git('add', '.');
+    git('commit', '-qm', 'feature');
+    const headSha = git('rev-parse', 'HEAD');
+    const result = await loadGitLabReviewInput({
+      workspace,
+      number: 1,
+      title: 'Unicode file',
+      body: '',
+      author: 'author',
+      draft: false,
+      labels: [],
+      baseSha,
+      mergeBaseSha: baseSha,
+      headSha,
+    });
+    expect(result.files.map((file) => file.filename)).toEqual(['привет.ts']);
+    expect(result.diff).toContain('"a/\\320');
+    const recovered = recoverDiffForFiles(result.diff, result.files);
+    expect(recovered.unavailableFiles).toEqual([]);
+    expect(recovered.diff).toContain('+unsafeCall()');
   });
 });

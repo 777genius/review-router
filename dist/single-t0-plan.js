@@ -144866,15 +144866,12 @@ function filterDiffByFiles(diff, files) {
     const isHeader = normalizedLine.startsWith("diff --git ");
     if (isHeader) {
       pushChunkIfIncluded();
-      const match2 = normalizedLine.match(/^diff --git\s+a\/(.+?)\s+b\/(.+)$/);
-      if (!match2) {
+      const paths = parseGitDiffHeader(normalizedLine);
+      if (!paths) {
         currentChunk.push(line2);
         continue;
       }
-      const rawA = match2[1].trim();
-      const rawB = match2[2].trim();
-      const aPath = unquoteGitPath(rawA);
-      const bPath = unquoteGitPath(rawB);
+      const [aPath, bPath] = paths;
       includeCurrent = target.has(bPath) || target.has(aPath);
       currentChunk.push(line2);
     } else {
@@ -144916,11 +144913,11 @@ function recoverDiffForFiles(aggregateDiff, files) {
 }
 function extractDiffPaths(diff) {
   const paths = /* @__PURE__ */ new Set();
-  const header = /^diff --git\s+a\/(.+?)\s+b\/(.+)$/gm;
-  let match2;
-  while ((match2 = header.exec(diff)) !== null) {
-    paths.add(unquoteGitPath(match2[1].trim()));
-    paths.add(unquoteGitPath(match2[2].trim()));
+  for (const line2 of diff.split("\n")) {
+    const parsed = parseGitDiffHeader(line2.replace(/\r$/, ""));
+    if (!parsed) continue;
+    paths.add(parsed[0]);
+    paths.add(parsed[1]);
   }
   return paths;
 }
@@ -144987,11 +144984,10 @@ function splitDiffIntoChunks(diff) {
   };
   for (const line2 of lines) {
     const normalizedLine = line2.replace(/\r$/, "");
-    const match2 = normalizedLine.match(/^diff --git\s+a\/(.+?)\s+b\/(.+)$/);
-    if (match2) {
+    if (normalizedLine.startsWith("diff --git ")) {
       push();
-      currentA = unquoteGitPath(match2[1].trim());
-      currentB = unquoteGitPath(match2[2].trim());
+      const paths = parseGitDiffHeader(normalizedLine);
+      if (paths) [currentA, currentB] = paths;
     }
     current.push(line2);
   }
@@ -145032,30 +145028,52 @@ function formatSummaryOnlyChunk(chunk, file) {
 function shellQuote(value) {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
+function parseGitDiffHeader(line2) {
+  const match2 = line2.match(
+    /^diff --git ("(?:\\.|[^"\\])*"|a\/.*?) ("(?:\\.|[^"\\])*"|b\/.*)$/
+  );
+  if (!match2) return null;
+  const a = unquoteGitPath(match2[1]);
+  const b = unquoteGitPath(match2[2]);
+  if (!a?.startsWith("a/") || !b?.startsWith("b/")) return null;
+  return [a.slice(2), b.slice(2)];
+}
 function unquoteGitPath(path19) {
-  if (path19.startsWith('"') && path19.endsWith('"')) {
-    path19 = path19.slice(1, -1);
+  if (!path19.startsWith('"')) return path19;
+  if (!path19.endsWith('"')) return null;
+  const body2 = path19.slice(1, -1);
+  const bytes2 = [];
+  let start = 0;
+  const escaped = {
+    a: 7,
+    b: 8,
+    t: 9,
+    n: 10,
+    v: 11,
+    f: 12,
+    r: 13,
+    '"': 34,
+    "\\": 92
+  };
+  for (let index = 0; index < body2.length; index++) {
+    if (body2[index] !== "\\") continue;
+    bytes2.push(Buffer.from(body2.slice(start, index), "utf8"));
+    const octal = body2.slice(index + 1, index + 4);
+    if (/^[0-7]{3}$/.test(octal)) {
+      const value = parseInt(octal, 8);
+      if (value > 255) return null;
+      bytes2.push(Buffer.from([value]));
+      index += 3;
+    } else {
+      const escape4 = body2[++index];
+      if (!Object.hasOwn(escaped, escape4)) return null;
+      const value = escaped[escape4];
+      bytes2.push(Buffer.from([value]));
+    }
+    start = index + 1;
   }
-  try {
-    path19 = path19.replace(/\\([\\"tnr])/g, (_m, ch) => {
-      switch (ch) {
-        case "\\":
-          return "\\";
-        case '"':
-          return '"';
-        case "t":
-          return "	";
-        case "n":
-          return "\n";
-        case "r":
-          return "\r";
-        default:
-          return ch;
-      }
-    });
-  } catch {
-  }
-  return path19;
+  bytes2.push(Buffer.from(body2.slice(start), "utf8"));
+  return Buffer.concat(bytes2).toString("utf8");
 }
 
 // src/utils/token-estimation.ts

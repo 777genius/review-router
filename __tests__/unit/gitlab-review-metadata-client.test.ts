@@ -87,4 +87,29 @@ describe('GitLab review metadata client', () => {
       'review_action_v2_revision_guard_unavailable'
     );
   });
+  it('uses the renewed capability for the same run on later revision checks', async () => {
+    let current = { ...auth, authorizationId: 'run' };
+    const fetchImpl = jest
+      .fn()
+      .mockImplementation(async () =>
+        Response.json(metadata)
+      ) as jest.MockedFunction<typeof fetch>;
+    const client = createGitLabReviewMetadataClient({
+      apiUrl: 'https://reviewrouter.example',
+      fetchImpl,
+      currentAuthorization: () => current,
+    });
+    const guard = client.revisionGuard(current);
+    await guard.loadCurrentRevision();
+    current = { ...current, authorizationToken: 'renewed-capability' };
+    await guard.loadCurrentRevision();
+    expect(fetchImpl.mock.calls[1]?.[1]?.headers).toMatchObject({
+      authorization: 'Bearer renewed-capability',
+    });
+    current = { ...current, authorizationId: 'different-run' };
+    await expect(guard.loadCurrentRevision()).rejects.toThrow(
+      'gitlab_review_metadata_invalid'
+    );
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
 });

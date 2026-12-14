@@ -12,6 +12,7 @@ export function createGitLabReviewMetadataClient(input: {
   readonly apiUrl: string;
   readonly fetchImpl?: typeof fetch;
   readonly signal?: AbortSignal;
+  readonly currentAuthorization?: () => ReviewRunAuthorization;
 }) {
   let url: URL;
   try {
@@ -37,13 +38,24 @@ export function createGitLabReviewMetadataClient(input: {
     authorization: ReviewRunAuthorization,
     signal = input.signal
   ): Promise<Metadata> {
-    const token = authorization.authorizationToken;
+    const current = input.currentAuthorization?.() ?? authorization;
     const expected = {
       number: authorization.facts.pullRequestNumber,
       baseSha: authorization.facts.baseSha,
       mergeBaseSha: authorization.facts.mergeBaseSha,
       headSha: authorization.facts.headSha,
     };
+    if (
+      current.authorizationId !== authorization.authorizationId ||
+      current.facts.pullRequestNumber !== expected.number ||
+      current.facts.baseSha !== expected.baseSha ||
+      current.facts.mergeBaseSha !== expected.mergeBaseSha ||
+      current.facts.headSha !== expected.headSha ||
+      current.facts.reviewRevisionHash !==
+        authorization.facts.reviewRevisionHash
+    )
+      throw new Error('gitlab_review_metadata_invalid');
+    const token = current.authorizationToken;
     if (
       !/^[A-Za-z0-9._~-]{1,16377}$/.test(token) ||
       !Number.isSafeInteger(expected.number) ||
@@ -111,6 +123,13 @@ export function createGitLabReviewMetadataClient(input: {
         row.labels.some(
           (label) => typeof label !== 'string' || label.length > 255
         )
+      )
+        throw new Error();
+      const after = input.currentAuthorization?.() ?? authorization;
+      if (
+        after.authorizationId !== current.authorizationId ||
+        after.authorizationToken !== token ||
+        after.facts.reviewRevisionHash !== current.facts.reviewRevisionHash
       )
         throw new Error();
       signal?.throwIfAborted();

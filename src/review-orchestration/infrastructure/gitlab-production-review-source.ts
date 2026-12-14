@@ -44,6 +44,9 @@ export function createServerBackedGitLabReviewSourceFactory(input: {
 }): ProductionReviewSourceFactory {
   const client = createGitLabReviewMetadataClient({
     apiUrl: input.apiUrl,
+    ...(input.currentAuthorization
+      ? { currentAuthorization: input.currentAuthorization }
+      : {}),
     ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
     ...(input.signal ? { signal: input.signal } : {}),
   });

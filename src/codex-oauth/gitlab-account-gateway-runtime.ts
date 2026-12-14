@@ -4,8 +4,12 @@ import { parseAdmittedRuntimeConfig } from '../control-plane/runtime-config';
 import {
   parseReviewReviewerPlan,
   reviewerPlanContract,
+  type ReviewReviewerPlanReviewerV1,
 } from '../control-plane/generated/review-action-v2/review-reviewer-plan';
+import { readApprovedReviewAgent } from '../control-plane/approved-review-agent';
 import type { ReviewRunAuthorizeResult } from '../control-plane/generated/review-action-v2/review-action-v2';
+import { reviewModelDispatchContract } from '../control-plane/generated/review-action-v2/review-model-dispatch-contract';
+import { PreparedModelDispatch } from '../review-orchestration/infrastructure/prepared-model-dispatch';
 import type { ReviewOidcTokenPort } from '../review-orchestration/application';
 import { ReviewActionV2ControlPlaneAdapter } from '../review-orchestration/infrastructure/review-action-v2-control-plane-adapter';
 import { createServerBackedGitLabReviewSourceFactory } from '../review-orchestration/infrastructure/gitlab-production-review-source';
@@ -60,9 +64,7 @@ export async function runGitLabAccountGatewayRuntime(input: {
   input.signal.throwIfAborted();
   const config = parseAdmittedRuntimeConfig(input.runtimeConfig);
   const planJson = config.runtimeEnv[reviewerPlanContract.runtimeEnvKey];
-  if (!planJson)
-    throw new Error('gitlab_review_runtime_reviewer_plan_required');
-  const reviewerPlan = parseReviewReviewerPlan(planJson);
+  const reviewerPlan = planJson ? parseReviewReviewerPlan(planJson) : undefined;
   const client = new ReviewActionV2Client({
     apiUrl: input.apiUrl,
     ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
@@ -73,10 +75,16 @@ export async function runGitLabAccountGatewayRuntime(input: {
       input.receipt
     );
   const authorization = controlPlane.currentAuthorization();
+  const legacyReviewer = reviewerPlan
+    ? undefined
+    : buildLegacyReviewer(
+        config.runtimeEnv,
+        authorization.facts.providerVoteLanes
+      );
+  const selectedReviewers = reviewerPlan?.reviewers ?? [legacyReviewer!];
   if (
-    authorization.facts.providerVoteLanes.length !==
-      reviewerPlan.reviewers.length ||
-    reviewerPlan.reviewers.some(
+    authorization.facts.providerVoteLanes.length !== selectedReviewers.length ||
+    selectedReviewers.some(
       (reviewer) =>
         !authorization.facts.providerVoteLanes.some(
           (lane) =>
@@ -105,7 +113,7 @@ export async function runGitLabAccountGatewayRuntime(input: {
   let failed = false;
   try {
     const reviewers = [];
-    for (const reviewer of reviewerPlan.reviewers) {
+    for (const reviewer of selectedReviewers) {
       input.signal.throwIfAborted();
       reviewers.push(
         await prepareAccountGatewayReviewerSession({
@@ -114,17 +122,42 @@ export async function runGitLabAccountGatewayRuntime(input: {
             controlPlane.currentAuthorization().authorizationToken,
           runtimeConfig: config,
           reviewer,
+          ...(!reviewerPlan ? { legacy: true } : {}),
+          ...(!reviewerPlan &&
+          config.runtimeEnv[reviewModelDispatchContract.capabilityRuntimeEnvKey]
+            ? {
+                configureTransport: (transport: AccountGatewayModelTransport) =>
+                  transport.setModelDispatch(
+                    new PreparedModelDispatch({
+                      apiUrl: input.apiUrl,
+                      capability: JSON.parse(
+                        config.runtimeEnv[
+                          reviewModelDispatchContract.capabilityRuntimeEnvKey
+                        ]!
+                      ),
+                      authorization: () => controlPlane.currentAuthorization(),
+                      ...(input.fetchImpl
+                        ? { fetchImpl: input.fetchImpl }
+                        : {}),
+                    })
+                  ),
+              }
+            : {}),
           signal: input.signal,
           registerCleanup: (cleanup) => cleanups.push(cleanup),
           registerTransport: (transport) => transports.push(transport),
         })
       );
     }
-    const primary = reviewers.find(
-      (reviewer) =>
-        reviewer.reviewer.reviewerId === reviewerPlan.primaryReviewerId
-    );
+    const primary = reviewerPlan
+      ? reviewers.find(
+          (reviewer) =>
+            reviewer.reviewer.reviewerId === reviewerPlan.primaryReviewerId
+        )
+      : reviewers[0];
     if (!primary) throw new Error('account_gateway_primary_reviewer_missing');
+    if (!reviewerPlan && primary.bootstrapFailure)
+      throw new Error('account_gateway_legacy_reviewer_unavailable');
     const result = await new ProductionT0ReviewRunner(
       input.fetchImpl,
       undefined,
@@ -147,8 +180,7 @@ export async function runGitLabAccountGatewayRuntime(input: {
         controlPlane,
         modelTransport: primary.modelTransport,
         signal: input.signal,
-        reviewerPlan,
-        reviewers,
+        ...(reviewerPlan ? { reviewerPlan, reviewers } : {}),
       },
     });
     reason =
@@ -179,4 +211,43 @@ export async function runGitLabAccountGatewayRuntime(input: {
     )
       throw new Error('gitlab_review_runtime_cleanup_unconfirmed');
   }
+}
+
+/** Legacy single-reviewer snapshots use the same captured profile without a selector header. */
+function buildLegacyReviewer(
+  env: Readonly<Record<string, string>>,
+  lanes: readonly {
+    readonly providerKind: string;
+    readonly providerVoteIdentityHash: string;
+  }[]
+): ReviewReviewerPlanReviewerV1 {
+  const json = env.REVIEW_ROUTER_AGENT_PROFILE_JSON;
+  const digest = env.REVIEW_ROUTER_AGENT_PROFILE_DIGEST;
+  const model = env.CODEX_MODEL;
+  if (!json || !digest || !model || lanes.length !== 1)
+    throw new Error('gitlab_review_runtime_reviewer_plan_invalid');
+  const agentProfile = readApprovedReviewAgent(json, digest);
+  if (agentProfile.agentKind !== 'codex' && agentProfile.agentKind !== 'ocr')
+    throw new Error('review_action_v2_reviewer_engine_unsupported');
+  return {
+    reviewerId: 'legacy',
+    providerIndex: 0,
+    providerVoteIdentityHash: lanes[0]!.providerVoteIdentityHash,
+    required: true,
+    transport: 'account_gateway',
+    requestedModel: model,
+    ...(env.CODEX_REASONING_EFFORT
+      ? {
+          reasoningEffort: env.CODEX_REASONING_EFFORT as NonNullable<
+            ReviewReviewerPlanReviewerV1['reasoningEffort']
+          >,
+        }
+      : {}),
+    agenticContext: env.CODEX_AGENTIC_CONTEXT === 'true',
+    fastMode: env.CODEX_FAST_MODE === 'true',
+    agentProfile,
+    agentProfileDigest: digest,
+    concurrencyGroupId: 'legacy',
+    investigationGrant: null,
+  };
 }

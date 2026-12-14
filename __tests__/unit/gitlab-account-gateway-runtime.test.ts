@@ -1,5 +1,7 @@
 import { runGitLabAccountGatewayRuntime } from '../../src/codex-oauth/gitlab-account-gateway-runtime';
 import { parseAdmittedRuntimeConfig } from '../../src/control-plane/runtime-config';
+import { readApprovedReviewAgent } from '../../src/control-plane/approved-review-agent';
+import { PreparedModelDispatch } from '../../src/review-orchestration/infrastructure/prepared-model-dispatch';
 import {
   parseReviewReviewerPlan,
   reviewerPlanContract,
@@ -12,6 +14,13 @@ import { AccountGatewayModelTransport } from '../../src/review-orchestration/inf
 jest.mock('../../src/control-plane/runtime-config', () => ({
   parseAdmittedRuntimeConfig: jest.fn(),
 }));
+jest.mock('../../src/control-plane/approved-review-agent', () => ({
+  readApprovedReviewAgent: jest.fn(),
+}));
+jest.mock(
+  '../../src/review-orchestration/infrastructure/prepared-model-dispatch',
+  () => ({ PreparedModelDispatch: jest.fn() })
+);
 jest.mock(
   '../../src/control-plane/generated/review-action-v2/review-reviewer-plan',
   () => ({
@@ -182,5 +191,52 @@ describe('protected GitLab account gateway runtime', () => {
       'account_gateway_reviewer_plan_authority_mismatch'
     );
     expect(prepareAccountGatewayReviewerSession).not.toHaveBeenCalled();
+  });
+  it('runs a captured legacy single-reviewer configuration without reviewer selectors', async () => {
+    jest.mocked(parseAdmittedRuntimeConfig).mockReturnValue({
+      protocolVersion: 1,
+      configVersion: 1,
+      runtimeEnv: {
+        REVIEW_ROUTER_AGENT_PROFILE_JSON: '{}',
+        REVIEW_ROUTER_AGENT_PROFILE_DIGEST: 'digest',
+        CODEX_MODEL: 'model',
+        REVIEW_ROUTER_MODEL_DISPATCH_CAPABILITY_JSON: '{"version":1}',
+      },
+    });
+    jest
+      .mocked(readApprovedReviewAgent)
+      .mockReturnValue({ agentKind: 'codex' } as never);
+    const close = jest.fn().mockResolvedValue({ httpStatus: 200 });
+    jest
+      .mocked(AccountGatewayModelTransport)
+      .mockImplementation(
+        () => ({ close, cancelInference: jest.fn() }) as never
+      );
+    const setModelDispatch = jest.fn();
+    jest
+      .mocked(prepareAccountGatewayReviewerSession)
+      .mockImplementation(async (options) => {
+        options.configureTransport?.({ setModelDispatch } as never);
+        return {
+          reviewer: options.reviewer,
+          modelTransport: { baseUrl: 'http://localhost' },
+        } as never;
+      });
+    const runWithSource = jest.fn().mockResolvedValue({ outcome: 'completed' });
+    jest
+      .mocked(ProductionT0ReviewRunner)
+      .mockImplementation(() => ({ runWithSource }) as never);
+    await expect(runGitLabAccountGatewayRuntime(input)).resolves.toEqual({
+      outcome: 'completed',
+    });
+    expect(prepareAccountGatewayReviewerSession).toHaveBeenCalledWith(
+      expect.objectContaining({ legacy: true })
+    );
+    expect(PreparedModelDispatch).toHaveBeenCalled();
+    expect(setModelDispatch).toHaveBeenCalledTimes(1);
+    const gateway = runWithSource.mock.calls[0][0].accountGateway;
+    expect(gateway).not.toHaveProperty('reviewerPlan');
+    expect(gateway).not.toHaveProperty('reviewers');
+    expect(close).toHaveBeenCalledWith('completed');
   });
 });

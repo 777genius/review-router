@@ -27,6 +27,8 @@ export async function prepareCodexCliBeforeAuthRead(
     timeoutMs?: number;
     signal?: AbortSignal;
     approvedAgent?: ApprovedReviewAgent;
+    /** Optional immutable image binary; the captured profile still authenticates it. */
+    preinstalledBinaryPath?: string;
   } = {}
 ): Promise<PreparedCodexCli> {
   input.signal?.throwIfAborted();
@@ -44,6 +46,19 @@ export async function prepareCodexCliBeforeAuthRead(
       )
     )
       throw new Error('review_agent_package_version_invalid');
+    if (input.preinstalledBinaryPath) {
+      const binary = await readTrustedPreinstalledBinary(
+        input.preinstalledBinaryPath
+      );
+      if (binary) {
+        try {
+          assertApprovedReviewAgentBinary(profile, binary);
+          return { binaryPath: input.preinstalledBinaryPath };
+        } catch {
+          // A different approved profile may legitimately require a different version.
+        }
+      }
+    }
     const installRoot = await fs.mkdtemp(
       path.join(os.tmpdir(), 'reviewrouter-approved-agent-')
     );
@@ -150,6 +165,23 @@ export async function prepareCodexCliBeforeAuthRead(
       );
     }
     throw error;
+  }
+}
+
+async function readTrustedPreinstalledBinary(
+  binaryPath: string
+): Promise<Uint8Array | null> {
+  if (!path.isAbsolute(binaryPath)) return null;
+  try {
+    // The unprivileged reviewer must not be able to replace the executable after
+    // verification. Require a root-owned, immutable file at its canonical path.
+    if ((await fs.realpath(binaryPath)) !== binaryPath) return null;
+    const info = await fs.stat(binaryPath);
+    if (!info.isFile() || info.uid !== 0 || (info.mode & 0o022) !== 0)
+      return null;
+    return await fs.readFile(binaryPath);
+  } catch {
+    return null;
   }
 }
 

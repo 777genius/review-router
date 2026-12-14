@@ -90,6 +90,7 @@ export async function prepareAccountGatewayReviewerSession(input: {
   reviewer: ReviewReviewerPlanReviewerV1;
   /** Legacy snapshots have one allocation and do not accept a reviewer header. */
   legacy?: boolean;
+  preinstalledCodexBinaryPath?: string;
   configureTransport?: (transport: AccountGatewayModelTransport) => void;
   signal: AbortSignal;
   registerCleanup: (cleanup: () => Promise<void>) => void;
@@ -207,6 +208,9 @@ export async function prepareAccountGatewayReviewerSession(input: {
     cli = await prepareCodexCliBeforeAuthRead({
       signal,
       approvedAgent,
+      ...(input.preinstalledCodexBinaryPath
+        ? { preinstalledBinaryPath: input.preinstalledCodexBinaryPath }
+        : {}),
       logger: { info: core.info, warn: core.warning },
     });
     const version = await promisify(execFile)(cli.binaryPath, ['--version'], {

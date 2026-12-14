@@ -130,6 +130,8 @@ export async function runGitLabAccountGatewayRuntime(input: {
             controlPlane.currentAuthorization().authorizationToken,
           runtimeConfig: config,
           reviewer,
+          preinstalledCodexBinaryPath:
+            '/usr/local/lib/reviewrouter-managed-codex',
           ...(!reviewerPlan ? { legacy: true } : {}),
           ...(!reviewerPlan &&
           config.runtimeEnv[reviewModelDispatchContract.capabilityRuntimeEnvKey]

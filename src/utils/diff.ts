@@ -669,8 +669,9 @@ function unquoteGitPath(path: string): string | null {
       bytes.push(Buffer.from([value]));
       index += 3;
     } else {
-      const value = escaped[body[++index]];
-      if (value === undefined) return null;
+      const escape = body[++index];
+      if (!Object.hasOwn(escaped, escape)) return null;
+      const value = escaped[escape];
       bytes.push(Buffer.from([value]));
     }
     start = index + 1;

@@ -44,6 +44,21 @@ describe('Git diff paths', () => {
     expect(result.diff).toContain('+other()');
     expect(result.summaryOnlyFiles).toEqual([]);
   });
+
+  it('handles a rename where only the new path is quoted', () => {
+    const renamed = [
+      String.raw`diff --git a/old.ts "b/\320\277\321\200\320\270\320\262\320\265\321\202.ts"`,
+      'similarity index 95%',
+      '@@ -1 +1 @@',
+      '-old',
+      '+new',
+    ].join('\n');
+    expect(
+      recoverDiffForFiles(renamed, [
+        { filename: 'привет.ts', previousFilename: 'old.ts', status: 'renamed' },
+      ])
+    ).toEqual({ diff: renamed, unavailableFiles: [] });
+  });
 });
 
 describe('mapAddedLines', () => {

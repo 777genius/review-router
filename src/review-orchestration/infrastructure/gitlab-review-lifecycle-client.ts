@@ -430,7 +430,10 @@ function isSafePath(value: unknown): value is string {
     value.length > 0 &&
     value.length <= 4096 &&
     !value.startsWith('/') &&
-    !/[\u0000-\u001f\u007f\\]/.test(value) &&
+    !Array.from(value).some((character) => {
+      const code = character.charCodeAt(0);
+      return code < 32 || code === 127 || character === '\\';
+    }) &&
     !value.split('/').some((part) => !part || part === '.' || part === '..')
   );
 }

@@ -119,6 +119,8 @@ export async function runGitLabAccountGatewayRuntime(input: {
   );
   let reason: GatewayCloseReason = 'failed';
   let failed = false;
+  let cleanupUnconfirmed = false;
+  let result: Awaited<ReturnType<ProductionT0ReviewRunner['runWithSource']>>;
   try {
     const reviewers = [];
     for (const reviewer of selectedReviewers) {
@@ -168,7 +170,7 @@ export async function runGitLabAccountGatewayRuntime(input: {
     if (!primary) throw new Error('account_gateway_primary_reviewer_missing');
     if (!reviewerPlan && primary.bootstrapFailure)
       throw new Error('account_gateway_legacy_reviewer_unavailable');
-    const result = await new ProductionT0ReviewRunner(
+    result = await new ProductionT0ReviewRunner(
       input.fetchImpl,
       undefined,
       source
@@ -200,7 +202,6 @@ export async function runGitLabAccountGatewayRuntime(input: {
             result.outcome === CodexOAuthV2ReviewOutcome.Superseded
           ? 'cancelled'
           : 'failed';
-    return result;
   } catch (error) {
     failed = true;
     if (input.signal.aborted) reason = 'cancelled';
@@ -212,15 +213,16 @@ export async function runGitLabAccountGatewayRuntime(input: {
     const cleaned = await Promise.allSettled(
       cleanups.map((cleanup) => cleanup())
     );
-    if (
+    cleanupUnconfirmed =
       !failed &&
       (closed.some(
         (item) => item.status === 'rejected' || item.value.httpStatus !== 200
       ) ||
-        cleaned.some((item) => item.status === 'rejected'))
-    )
-      throw new Error('gitlab_review_runtime_cleanup_unconfirmed');
+        cleaned.some((item) => item.status === 'rejected'));
   }
+  if (cleanupUnconfirmed)
+    throw new Error('gitlab_review_runtime_cleanup_unconfirmed');
+  return result;
 }
 
 /** Legacy single-reviewer snapshots use the same captured profile without a selector header. */

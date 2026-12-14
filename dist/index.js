@@ -31941,11 +31941,11 @@ var init_path_utils = __esm({
 });
 
 // node_modules/@actions/io/lib/io-util.js
-var fs19, chmod6, copyFile, lstat, mkdir5, open3, readdir4, rename3, rm6, rmdir3, stat2, symlink, unlink7, IS_WINDOWS, READONLY;
+var fs19, chmod6, copyFile, lstat, mkdir5, open3, readdir4, rename3, rm6, rmdir3, stat3, symlink, unlink7, IS_WINDOWS, READONLY;
 var init_io_util = __esm({
   "node_modules/@actions/io/lib/io-util.js"() {
     fs19 = __toESM(require("fs"), 1);
-    ({ chmod: chmod6, copyFile, lstat, mkdir: mkdir5, open: open3, readdir: readdir4, rename: rename3, rm: rm6, rmdir: rmdir3, stat: stat2, symlink, unlink: unlink7 } = fs19.promises);
+    ({ chmod: chmod6, copyFile, lstat, mkdir: mkdir5, open: open3, readdir: readdir4, rename: rename3, rm: rm6, rmdir: rmdir3, stat: stat3, symlink, unlink: unlink7 } = fs19.promises);
     IS_WINDOWS = process.platform === "win32";
     READONLY = fs19.constants.O_RDONLY;
   }
@@ -78919,7 +78919,7 @@ var require_readdir_glob = __commonJS({
         });
       });
     }
-    function stat5(file, followSymlinks) {
+    function stat6(file, followSymlinks) {
       return new Promise((resolve7, reject) => {
         const statFunc = followSymlinks ? fs37.stat : fs37.lstat;
         statFunc(file, (err, stats) => {
@@ -78927,7 +78927,7 @@ var require_readdir_glob = __commonJS({
             switch (err.code) {
               case "ENOENT":
                 if (followSymlinks) {
-                  resolve7(stat5(file, false));
+                  resolve7(stat6(file, false));
                 } else {
                   resolve7(null);
                 }
@@ -78955,7 +78955,7 @@ var require_readdir_glob = __commonJS({
         const absolute = path40 + "/" + relative4;
         let stats = null;
         if (useStat || followSymlinks) {
-          stats = await stat5(absolute, followSymlinks);
+          stats = await stat6(absolute, followSymlinks);
         }
         if (!stats && file.name !== void 0) {
           stats = file;
@@ -117140,8 +117140,8 @@ var require_mkdirp = __commonJS({
           // there already.  If so, then hooray!  If not, then something
           // is borked.
           default:
-            xfs.stat(p2, function(er22, stat5) {
-              if (er22 || !stat5.isDirectory()) cb(er2, made);
+            xfs.stat(p2, function(er22, stat6) {
+              if (er22 || !stat6.isDirectory()) cb(er2, made);
               else cb(null, made);
             });
             break;
@@ -117172,13 +117172,13 @@ var require_mkdirp = __commonJS({
           // there already.  If so, then hooray!  If not, then something
           // is borked.
           default:
-            var stat5;
+            var stat6;
             try {
-              stat5 = xfs.statSync(p2);
+              stat6 = xfs.statSync(p2);
             } catch (err1) {
               throw err0;
             }
-            if (!stat5.isDirectory()) throw err0;
+            if (!stat6.isDirectory()) throw err0;
             break;
         }
       }
@@ -130750,6 +130750,18 @@ async function prepareCodexCliBeforeAuthRead(input = {}) {
       profile.packageVersion
     ))
       throw new Error("review_agent_package_version_invalid");
+    if (input.preinstalledBinaryPath) {
+      const binary2 = await readTrustedPreinstalledBinary(
+        input.preinstalledBinaryPath
+      );
+      if (binary2) {
+        try {
+          assertApprovedReviewAgentBinary(profile, binary2);
+          return { binaryPath: input.preinstalledBinaryPath };
+        } catch {
+        }
+      }
+    }
     const installRoot2 = await fs5.mkdtemp(
       path4.join(os2.tmpdir(), "reviewrouter-approved-agent-")
     );
@@ -130848,6 +130860,18 @@ async function prepareCodexCliBeforeAuthRead(input = {}) {
       );
     }
     throw error4;
+  }
+}
+async function readTrustedPreinstalledBinary(binaryPath) {
+  if (!path4.isAbsolute(binaryPath)) return null;
+  try {
+    if (await fs5.realpath(binaryPath) !== binaryPath) return null;
+    const info3 = await fs5.stat(binaryPath);
+    if (!info3.isFile() || info3.uid !== 0 || (info3.mode & 18) !== 0)
+      return null;
+    return await fs5.readFile(binaryPath);
+  } catch {
+    return null;
   }
 }
 async function assertCodexBinaryWorks(binaryPath, timeoutMs, signal) {
@@ -135373,8 +135397,8 @@ ${JSON.stringify(outputSchema)}` : prompt;
       return "";
     }
     try {
-      const stat5 = await fs7.stat(fullPath);
-      if (!stat5.isFile() || stat5.size > 2e5) {
+      const stat6 = await fs7.stat(fullPath);
+      if (!stat6.isFile() || stat6.size > 2e5) {
         return "";
       }
       const content = await fs7.readFile(fullPath, "utf8");
@@ -135413,8 +135437,8 @@ ${JSON.stringify(outputSchema)}` : prompt;
       try {
         const fullPath = path6.resolve(process.cwd(), normalized);
         if (fullPath.startsWith(process.cwd() + path6.sep)) {
-          const stat5 = fsSync.statSync(fullPath);
-          if (stat5.isFile()) return normalized;
+          const stat6 = fsSync.statSync(fullPath);
+          if (stat6.isFile()) return normalized;
         }
       } catch {
       }
@@ -135692,8 +135716,8 @@ ${JSON.stringify(outputSchema)}` : prompt;
         const relative4 = path6.relative(root, fullPath).replace(/\\/g, "/");
         if (!this.isContextReadableFile(relative4)) continue;
         try {
-          const stat5 = fsSync.statSync(fullPath);
-          if (stat5.size <= 2e5) files.push(relative4);
+          const stat6 = fsSync.statSync(fullPath);
+          if (stat6.size <= 2e5) files.push(relative4);
         } catch {
         }
       }
@@ -135721,8 +135745,8 @@ ${JSON.stringify(outputSchema)}` : prompt;
     const fullPath = path6.resolve(repoRoot, normalized);
     if (!fullPath.startsWith(repoRoot + path6.sep)) return "";
     try {
-      const stat5 = fsSync.statSync(fullPath);
-      if (!stat5.isFile() || stat5.size > 2e5) return "";
+      const stat6 = fsSync.statSync(fullPath);
+      if (!stat6.isFile() || stat6.size > 2e5) return "";
       return fsSync.readFileSync(fullPath, "utf8");
     } catch {
       return "";
@@ -135744,8 +135768,8 @@ ${JSON.stringify(outputSchema)}` : prompt;
       try {
         const fullPath = path6.resolve(process.cwd(), normalized);
         if (fullPath.startsWith(process.cwd() + path6.sep)) {
-          const stat5 = fsSync.statSync(fullPath);
-          if (stat5.isFile()) return normalized;
+          const stat6 = fsSync.statSync(fullPath);
+          if (stat6.isFile()) return normalized;
         }
       } catch {
       }
@@ -136217,9 +136241,9 @@ ${JSON.stringify(outputSchema)}` : prompt;
           "codex"
         );
         try {
-          const stat5 = await fs7.stat(candidate);
-          if (stat5.isFile() || stat5.isSymbolicLink()) {
-            candidates.push({ path: candidate, mtimeMs: stat5.mtimeMs });
+          const stat6 = await fs7.stat(candidate);
+          if (stat6.isFile() || stat6.isSymbolicLink()) {
+            candidates.push({ path: candidate, mtimeMs: stat6.mtimeMs });
           }
         } catch {
         }
@@ -148429,11 +148453,11 @@ var GIT_OBJECT_ID = /^[0-9a-f]{40,64}$/i;
 var MAX_LOCAL_DIFF_FILES = 2e4;
 var MAX_GIT_OUTPUT_BYTES = 64 * 1024 * 1024;
 var GIT_DIFF_TIMEOUT_MS = 3e4;
-async function loadPullRequestFilesFromGit(baseSha, headSha) {
+async function loadPullRequestFilesFromGit(baseSha, headSha, workspace) {
   if (!GIT_OBJECT_ID.test(baseSha) || !GIT_OBJECT_ID.test(headSha)) {
     return null;
   }
-  const cwd = process.env.REVIEW_ROUTER_PR_WORKSPACE || process.cwd();
+  const cwd = workspace ?? (process.env.REVIEW_ROUTER_PR_WORKSPACE || process.cwd());
   try {
     const range3 = `${baseSha}..${headSha}`;
     const [nameStatus, numstat] = await Promise.all([
@@ -215048,6 +215072,7 @@ var ReviewActionV2ControlPlaneAdapter = class _ReviewActionV2ControlPlaneAdapter
     this.client = client2;
   }
   activeAuthorization = null;
+  renewalOverride;
   /** Model relay/SCM/terminal close read this at call time, including after renewal. */
   currentAuthorization() {
     return this.requireActiveAuthorization();
@@ -215060,9 +215085,19 @@ var ReviewActionV2ControlPlaneAdapter = class _ReviewActionV2ControlPlaneAdapter
     if (snapshot2.status !== "authorized" /* Authorized */) {
       throw new Error("review_action_v2_fresh_authorization_required");
     }
+    return _ReviewActionV2ControlPlaneAdapter.fromExistingAuthorizationReceipt(
+      client2,
+      snapshot2
+    );
+  }
+  /** Continue a verified provider-specific admission, including a durable retry.
+   * The caller must obtain the receipt from the trusted admission endpoint. */
+  static fromExistingAuthorizationReceipt(client2, receipt, renewalOverride) {
+    const snapshot2 = structuredClone(receipt);
     const authorization = projectReviewRunAuthorization(snapshot2);
     const adapter = new _ReviewActionV2ControlPlaneAdapter(client2);
     adapter.activeAuthorization = authorization;
+    if (renewalOverride) adapter.renewalOverride = renewalOverride;
     return adapter;
   }
   async authorize(input) {
@@ -215085,7 +215120,7 @@ var ReviewActionV2ControlPlaneAdapter = class _ReviewActionV2ControlPlaneAdapter
   async renewAuthorization(input) {
     let response;
     try {
-      response = await this.client.executeWithMetadata(
+      response = this.renewalOverride ? await this.renewalOverride(input) : await this.client.executeWithMetadata(
         "review_run_renew" /* ReviewRunRenew */,
         {
           authorizationToken: input.authorization.authorizationToken,
@@ -247526,11 +247561,21 @@ var execFileAsync9 = (0, import_util35.promisify)(import_child_process20.execFil
 var CODEX_RETRY_POLICY_VERSION = "codex-semantic-retry.v1";
 var SCM_READ_TOKEN_EXPIRY_MARGIN_MS = 3e4;
 var ProductionT0ReviewRunner = class {
-  constructor(fetchImpl = fetch, progress) {
+  constructor(fetchImpl = fetch, progress, sourceFactory) {
     this.fetchImpl = fetchImpl;
     this.progress = progress;
+    this.sourceFactory = sourceFactory;
   }
   async run(input) {
+    return this.execute(input);
+  }
+  /** External SCM sources own their reads and do not need a GitHub capability. */
+  async runWithSource(input) {
+    if (!this.sourceFactory || !input.accountGateway)
+      throw new Error("review_action_v2_scm_source_requires_gateway");
+    return this.execute(input);
+  }
+  async execute(input) {
     if (input.codexBinaryPath && path30.basename(input.codexBinaryPath) !== input.codexBinaryPath) {
       input = {
         ...input,
@@ -247556,7 +247601,9 @@ var ProductionT0ReviewRunner = class {
     const signal = preparedRoute?.signal;
     signal?.throwIfAborted();
     const fetchImpl = signal ? createAccountGatewayRunFetch(this.fetchImpl, signal) : this.fetchImpl;
-    validateInput(input);
+    validateInput(input, this.sourceFactory !== void 0);
+    if (this.sourceFactory && !input.accountGateway)
+      throw new Error("review_action_v2_scm_source_requires_gateway");
     if (input.providerApi && (input.accountGateway || input.preparedRoute || input.providerInstanceId)) {
       throw new Error("review_action_v2_direct_auth_route_invalid");
     }
@@ -247660,19 +247707,31 @@ var ProductionT0ReviewRunner = class {
       }
     }
     try {
-      const scmReadTokenProvider = createScmReadTokenProvider({
+      const source = this.sourceFactory ? await this.sourceFactory({
+        authorization,
+        workspacePath: input.workspacePath,
+        ...signal ? { signal } : {}
+      }) : void 0;
+      if (this.sourceFactory && !source)
+        throw new Error("review_action_v2_scm_source_unavailable");
+      const reviewOidc = source?.oidc ?? {
+        getToken: () => oidc.requestToken(input.audience)
+      };
+      if (!source && (!input.scmReadToken || !input.scmReadTokenExpiresAt || !input.refreshScmReadToken))
+        throw new Error("review_action_v2_scm_capability_required");
+      const scmReadTokenProvider = source ? void 0 : createScmReadTokenProvider({
         token: input.scmReadToken,
         expiresAt: input.scmReadTokenExpiresAt,
         refresh: input.refreshScmReadToken
       });
-      const github = createScmReadGitHubClient({
+      const github = source ? void 0 : createScmReadGitHubClient({
         tokenProvider: scmReadTokenProvider,
         token: input.scmReadToken,
         expiresAt: input.scmReadTokenExpiresAt,
         refresh: input.refreshScmReadToken,
         signal
       });
-      const revisionGuard = new GitHubReviewRevisionGuard(github, {
+      const revisionGuard = source?.revisionGuard ?? new GitHubReviewRevisionGuard(github, {
         workspaceId: authorization.facts.workspaceId,
         repositoryConnectionId: authorization.facts.repositoryConnectionId,
         scmRepositoryIdentityId: authorization.facts.scmRepositoryIdentityId,
@@ -247756,7 +247815,7 @@ var ProductionT0ReviewRunner = class {
         signal?.throwIfAborted();
       });
       const resolutionHistory = controlPlane.readCapturedResolutionHistory?.() ?? [];
-      const pr2 = await new PullRequestLoader(github).load(
+      const pr2 = source ? await source.loadPullRequest(authorization.facts.pullRequestNumber) : await new PullRequestLoader(github).load(
         authorization.facts.pullRequestNumber
       );
       if (pr2.baseSha.toLowerCase() !== authorization.facts.baseSha || pr2.headSha.toLowerCase() !== authorization.facts.headSha) {
@@ -247794,16 +247853,24 @@ var ProductionT0ReviewRunner = class {
           await runAccountGatewayGit(args, options, signal);
         } : void 0
       );
-      await materializer.ensureAvailable({
-        checkoutRoot: path30.resolve(input.workspacePath),
-        repository: input.repository,
-        scmReadToken: await scmReadTokenProvider.getToken(),
-        commitShas: [
-          authorization.facts.baseSha,
-          authorization.facts.mergeBaseSha,
-          authorization.facts.headSha
-        ]
-      });
+      if (source)
+        await source.ensureRevisionsAvailable({
+          workspacePath: path30.resolve(input.workspacePath),
+          baseSha: authorization.facts.baseSha,
+          mergeBaseSha: authorization.facts.mergeBaseSha,
+          headSha: authorization.facts.headSha
+        });
+      else
+        await materializer.ensureAvailable({
+          checkoutRoot: path30.resolve(input.workspacePath),
+          repository: input.repository,
+          scmReadToken: await scmReadTokenProvider.getToken(),
+          commitShas: [
+            authorization.facts.baseSha,
+            authorization.facts.mergeBaseSha,
+            authorization.facts.headSha
+          ]
+        });
       const admittedAgent = approvedOcrAgent ?? approvedAgent;
       const skillsMaterialization = admittedAgent?.reviewSkillsVersion === 1 || input.accountGateway?.reviewers?.some(
         (lane) => lane.reviewer.agentProfile.reviewSkillsVersion === 1
@@ -247847,7 +247914,7 @@ ${REVIEW_SKILLS_RECEIPT_UNAVAILABLE}
           }
         }
       };
-      const lifecycleInventory = new FreshGitHubLifecycleInventory(
+      const lifecycleInventory = source?.lifecycleInventory ?? new FreshGitHubLifecycleInventory(
         github,
         new ReviewLedger(github, process.env.REVIEW_ROUTER_LEDGER_KEY)
       );
@@ -247992,7 +248059,7 @@ ${REVIEW_SKILLS_RECEIPT_UNAVAILABLE}
             dependencies: {
               controlPlane,
               revisionGuard,
-              oidc: { getToken: () => oidc.requestToken(input2.audience) },
+              oidc: reviewOidc,
               invocationManifestAssembler: new GeneratedProviderInvocationManifestAssembler(
                 authorization2,
                 config3,
@@ -248285,9 +248352,7 @@ ${REVIEW_SKILLS_RECEIPT_UNAVAILABLE}
                 ...prDescription2 ? { prDescription: prDescription2 } : {},
                 controlPlane,
                 revisionGuard,
-                oidc: {
-                  getToken: () => oidc.requestToken(input2.audience)
-                },
+                oidc: reviewOidc,
                 invocationManifestAssembler: new GeneratedProviderInvocationManifestAssembler(
                   authorization2,
                   config3,
@@ -248672,9 +248737,7 @@ ${REVIEW_SKILLS_RECEIPT_UNAVAILABLE}
             ...prDescription ? { prDescription } : {},
             controlPlane,
             revisionGuard,
-            oidc: {
-              getToken: () => oidc.requestToken(input2.audience)
-            },
+            oidc: reviewOidc,
             invocationManifestAssembler: new GeneratedProviderInvocationManifestAssembler(
               authorization2,
               config3,
@@ -249419,7 +249482,11 @@ function resolveContextGatewayBundlePath() {
   );
 }
 function createProductionT0ReviewRunner(input = {}) {
-  return new ProductionT0ReviewRunner(input.fetchImpl, input.progress);
+  return new ProductionT0ReviewRunner(
+    input.fetchImpl,
+    input.progress,
+    input.sourceFactory
+  );
 }
 function reviewMemoryBinding(authorization) {
   return Object.freeze({
@@ -249662,12 +249729,13 @@ async function withRunnerEnvironment(input, operation) {
     }
   }
 }
-function validateInput(input) {
-  validateScmReadCapability({
-    token: input.scmReadToken,
-    expiresAt: input.scmReadTokenExpiresAt
-  });
-  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(input.repository)) {
+function validateInput(input, externalSource = false) {
+  if (!externalSource)
+    validateScmReadCapability({
+      token: input.scmReadToken ?? "",
+      expiresAt: input.scmReadTokenExpiresAt ?? ""
+    });
+  if (!(externalSource ? /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+$/ : /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/).test(input.repository)) {
     throw new Error("review_action_v2_repository_invalid");
   }
 }
@@ -249911,7 +249979,7 @@ function reviewerRuntimeConfig(parent, reviewer) {
 }
 async function prepareAccountGatewayReviewerSession(input) {
   const { reviewer, signal } = input;
-  const runtimeConfig = reviewerRuntimeConfig(input.runtimeConfig, reviewer);
+  const runtimeConfig = input.legacy ? input.runtimeConfig : reviewerRuntimeConfig(input.runtimeConfig, reviewer);
   const observeTransport2 = (diagnostic) => warning(
     `Account gateway reviewer model transport: ${JSON.stringify({
       reviewerId: reviewer.reviewerId,
@@ -249926,9 +249994,10 @@ async function prepareAccountGatewayReviewerSession(input) {
     false,
     void 0,
     void 0,
-    reviewer.reviewerId
+    input.legacy ? void 0 : reviewer.reviewerId
   );
   input.registerTransport(transport);
+  input.configureTransport?.(transport);
   signal.throwIfAborted();
   const bridge = await startLocalGatewayModelTransport(
     transport,
@@ -249936,7 +250005,7 @@ async function prepareAccountGatewayReviewerSession(input) {
     void 0,
     gatewayLifecycleRequestEncoder(
       runtimeConfig.runtimeEnv,
-      reviewer.reviewerId
+      input.legacy ? void 0 : reviewer.reviewerId
     )
   );
   let privateHome;
@@ -250003,6 +250072,7 @@ async function prepareAccountGatewayReviewerSession(input) {
     cli = await prepareCodexCliBeforeAuthRead({
       signal,
       approvedAgent,
+      ...input.preinstalledCodexBinaryPath ? { preinstalledBinaryPath: input.preinstalledCodexBinaryPath } : {},
       logger: { info, warn: warning }
     });
     const version4 = await (0, import_util36.promisify)(import_child_process21.execFile)(cli.binaryPath, ["--version"], {
@@ -251898,8 +251968,8 @@ function createPreparedCodexSubscriptionReviewRunner(input) {
           const cap = modelDispatch.capability;
           if (cap.wireProtocol !== "codex-responses" || runtimeConfig.runtimeEnv.REVIEW_AUTH_MODE !== "codex-oauth" || runtimeConfig.runtimeEnv.CODEX_MODEL !== cap.model)
             throw new Error("codex_subscription_admitted_route_invalid");
-          const stat5 = await fs32.lstat(authPath);
-          if (!stat5.isFile() || stat5.size > CODEX_ROTATING_AUTH_JSON_MAX_BYTES)
+          const stat6 = await fs32.lstat(authPath);
+          if (!stat6.isFile() || stat6.size > CODEX_ROTATING_AUTH_JSON_MAX_BYTES)
             throw new Error("codex_subscription_prepared_auth_invalid");
           const credential = readPreparedCodexCredential(
             await fs32.readFile(authPath, "utf8"),
@@ -252249,8 +252319,8 @@ async function refreshCodexAuthWithOfficialCli(input) {
       ...refreshTokenUrl ? { refreshTokenUrl } : {}
     });
     input.signal?.throwIfAborted();
-    const stat5 = await fs33.stat(authPath);
-    if (!stat5.isFile() || stat5.size > CODEX_ROTATING_AUTH_JSON_MAX_BYTES)
+    const stat6 = await fs33.stat(authPath);
+    if (!stat6.isFile() || stat6.size > CODEX_ROTATING_AUTH_JSON_MAX_BYTES)
       throw new Error("codex_oauth_refresh_auth_invalid");
     const now = Date.now();
     const validated = validateCodexRefreshedAuth({

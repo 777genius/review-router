@@ -13,7 +13,7 @@ const thread = { targetId, threadId, markerFingerprint: fingerprint, threadState
   parentCommentId: '101', parentBodyHash: hash(body), parentCreatedAt: '2026-12-14T00:00:00.000Z',
   parentUpdatedAt: '2026-12-14T00:00:00.000Z', body, threadCommentCount: 1,
   hasHumanReply: false, resolvable: true, isResolved: false, parentOwnedByIntegration: true,
-  position: { oldPath: 'src/old.ts', newPath: 'src/new.ts', oldLine: null, newLine: 7 } };
+  position: { oldPath: 'src/old.ts', newPath: 'src/new.ts', oldLine: null, newLine: 7, headSha: head } };
 const response = (targets: unknown[] = [thread]) => ({ protocolVersion: 1, reviewedHeadSha: head, commandLedgerWatermark: '0', targets });
 
 describe('GitLab review lifecycle inventory', () => {
@@ -37,6 +37,14 @@ describe('GitLab review lifecycle inventory', () => {
     const closed = createGitLabReviewLifecycleInventory({ apiUrl: 'https://reviewrouter.example', authorization: () => auth as never,
       fetchImpl: jest.fn().mockResolvedValue(Response.json(response([{ ...thread, isResolved: true }]))) });
     expect((await closed.loadForPrompt(5, head)).inventory.targets).toEqual([]);
+  });
+  it('does not trust stale inline positions from an earlier MR head', async () => {
+    const inventory = createGitLabReviewLifecycleInventory({ apiUrl: 'https://reviewrouter.example', authorization: () => auth as never,
+      fetchImpl: jest.fn().mockResolvedValue(Response.json(response([{ ...thread, position: { ...thread.position, headSha: '9'.repeat(40) } }]))) });
+    const result = await inventory.loadForPrompt(5, head);
+    expect(result.inventory.targets[0]?.disposition).toBe('human_reply');
+    expect(result.revalidationTargets[0]?.trusted).toBe(false);
+    expect(result.promptTargets[0]?.viewerCanResolve).toBe(false);
   });
   it.each([
     { ...thread, body: 'tampered' },

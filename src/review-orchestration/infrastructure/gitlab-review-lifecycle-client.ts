@@ -26,7 +26,7 @@ type Thread = Readonly<{
   parentCreatedAt: string; parentUpdatedAt: string; body: string;
   threadCommentCount: number; hasHumanReply: boolean; resolvable: boolean;
   isResolved: boolean;
-  position: { oldPath: string; newPath: string; oldLine: number | null; newLine: number | null } | null;
+  position: { oldPath: string; newPath: string; oldLine: number | null; newLine: number | null; headSha: string | null } | null;
 }>;
 
 /** Read the server-fenced bot inventory without giving SCM credentials to the job. */
@@ -114,7 +114,7 @@ export function createGitLabReviewLifecycleInventory(input: {
       const severity = rawSeverity === 'critical' ? FindingSeverity.Critical : rawSeverity === 'major' ? FindingSeverity.Major : rawSeverity === 'minor' ? FindingSeverity.Minor : 'unknown';
       const path = thread.position?.newPath ?? thread.position?.oldPath ?? 'unknown';
       const line = thread.position?.newLine ?? undefined;
-      const positionUsable = thread.position !== null && line !== undefined && isSafePath(path);
+      const positionUsable = thread.position !== null && thread.position.headSha === head && line !== undefined && isSafePath(path);
       if (!positionUsable && !warnings.includes('gitlab_review_position_unavailable')) warnings.push('gitlab_review_position_unavailable');
       const parentEdited = thread.parentUpdatedAt !== thread.parentCreatedAt;
       const manual = thread.hasHumanReply || !positionUsable || !thread.resolvable;
@@ -188,9 +188,10 @@ function parseThread(value: unknown): Thread {
   let position: Thread['position'] = null;
   if (row.position !== null) {
     const pos = record(row.position);
-    if (!isSafePath(pos.oldPath) || !isSafePath(pos.newPath) || !validLine(pos.oldLine) || !validLine(pos.newLine) || (pos.oldLine === null && pos.newLine === null))
+    if (!isSafePath(pos.oldPath) || !isSafePath(pos.newPath) || !validLine(pos.oldLine) || !validLine(pos.newLine) || (pos.oldLine === null && pos.newLine === null) ||
+        (pos.headSha !== null && (typeof pos.headSha !== 'string' || !/^[a-f0-9]{40}$/.test(pos.headSha))))
       throw new Error('gitlab_lifecycle_invalid');
-    position = { oldPath: pos.oldPath, newPath: pos.newPath, oldLine: pos.oldLine as number | null, newLine: pos.newLine as number | null };
+    position = { oldPath: pos.oldPath, newPath: pos.newPath, oldLine: pos.oldLine as number | null, newLine: pos.newLine as number | null, headSha: pos.headSha as string | null };
   }
   return { targetId: row.targetId, threadId: row.threadId, markerFingerprint: row.markerFingerprint,
     threadStateHash: row.threadStateHash, parentCommentId: row.parentCommentId, parentBodyHash: row.parentBodyHash,

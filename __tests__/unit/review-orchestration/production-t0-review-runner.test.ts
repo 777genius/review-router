@@ -18,7 +18,7 @@ import {
 } from '../../../src/review-orchestration/infrastructure/github-review-state-adapter';
 import { GitReviewRevisionMaterializer } from '../../../src/review-orchestration/infrastructure/git-review-revision-materializer';
 import { PullRequestLoader } from '../../../src/github/pr-loader';
-import { loadGitLabReviewInput } from '../../../src/review-orchestration/infrastructure/gitlab-review-input';
+import { createGitLabProductionReviewSourceFactory } from '../../../src/review-orchestration/infrastructure/gitlab-production-review-source';
 import { reviewMemoryBundle } from '../../helpers/review-memory-v2-fixture';
 import { prDescriptionContract } from '../../../src/control-plane/generated/review-action-v2/companion-contracts';
 import { prDescriptionExtensionV1 } from '../../../src/control-plane/generated/review-action-v2/pr-description-invocation-manifest-v1';
@@ -570,32 +570,28 @@ describe('ProductionT0ReviewRunner policy', () => {
                 }
               : gatewayInput;
         if (engine === 'gitlab') {
-          const load = jest.fn(async () =>
-            loadGitLabReviewInput({
-              workspace: root,
-              number: 1,
-              title: pr.title,
-              body: pr.body,
-              author: pr.author,
-              draft: pr.draft,
-              labels: pr.labels,
-              baseSha,
-              mergeBaseSha: baseSha,
-              headSha,
-            })
-          );
-          const ensureRevisionsAvailable = jest.fn(async () => {});
-          const sourceFactory = jest.fn(async () => ({
-            revisionGuard: {
-              loadCurrentRevision: async () => ({
-                ...admitted.facts,
-                pullRequestState: 'open' as const,
-              }),
-            },
+          const readMetadata = jest.fn(async () => ({
+            number: 1,
+            title: pr.title,
+            body: pr.body,
+            author: pr.author,
+            draft: pr.draft,
+            labels: pr.labels,
+            baseSha,
+            mergeBaseSha: baseSha,
+            headSha,
+          }));
+          const guard = jest.fn(async () => ({
+            ...admitted.facts,
+            pullRequestState: 'open' as const,
+          }));
+          const sourceFactory = createGitLabProductionReviewSourceFactory({
+            createRevisionGuard: () => ({
+              loadCurrentRevision: guard,
+            }),
             oidc: { getToken: async () => 'fixture-gitlab-oidc' },
-            loadPullRequest: load,
-            ensureRevisionsAvailable,
-            lifecycleInventory: {
+            readMetadata,
+            createLifecycleInventory: () => ({
               loadForPrompt: async () =>
                 ({
                   promptTargets: [],
@@ -605,8 +601,8 @@ describe('ProductionT0ReviewRunner policy', () => {
               loadCurrent: async () => {
                 throw new Error('unexpected-lifecycle-read');
               },
-            },
-          }));
+            }),
+          });
           const {
             scmReadToken: _token,
             scmReadTokenExpiresAt: _expiry,
@@ -623,13 +619,8 @@ describe('ProductionT0ReviewRunner policy', () => {
               repository: 'group/subgroup/project',
             })
           ).rejects.toBe(boundary);
-          expect(load).toHaveBeenCalledWith(1);
-          expect(ensureRevisionsAvailable).toHaveBeenCalledWith({
-            workspacePath: root,
-            baseSha,
-            mergeBaseSha: baseSha,
-            headSha,
-          });
+          expect(readMetadata).toHaveBeenCalledTimes(1);
+          expect(guard).toHaveBeenCalledTimes(3);
           expect(PullRequestLoader.prototype.load).not.toHaveBeenCalled();
           expect(
             GitHubReviewRevisionGuard.prototype.loadCurrentRevision

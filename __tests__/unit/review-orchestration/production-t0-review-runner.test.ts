@@ -18,6 +18,7 @@ import {
 } from '../../../src/review-orchestration/infrastructure/github-review-state-adapter';
 import { GitReviewRevisionMaterializer } from '../../../src/review-orchestration/infrastructure/git-review-revision-materializer';
 import { PullRequestLoader } from '../../../src/github/pr-loader';
+import { loadGitLabReviewInput } from '../../../src/review-orchestration/infrastructure/gitlab-review-input';
 import { reviewMemoryBundle } from '../../helpers/review-memory-v2-fixture';
 import { prDescriptionContract } from '../../../src/control-plane/generated/review-action-v2/companion-contracts';
 import { prDescriptionExtensionV1 } from '../../../src/control-plane/generated/review-action-v2/pr-description-invocation-manifest-v1';
@@ -142,6 +143,7 @@ import {
 describe('ProductionT0ReviewRunner policy', () => {
   it.each([
     ['available', 'codex'],
+    ['available', 'gitlab'],
     ['available', 'direct'],
     ['available', 'provider-api'],
     ['description', 'codex'],
@@ -567,9 +569,76 @@ describe('ProductionT0ReviewRunner policy', () => {
                   },
                 }
               : gatewayInput;
-        await expect(
-          new ProductionT0ReviewRunner(fetchImpl).run(runnerInput)
-        ).rejects.toBe(boundary);
+        if (engine === 'gitlab') {
+          const load = jest.fn(async () =>
+            loadGitLabReviewInput({
+              workspace: root,
+              number: 1,
+              title: pr.title,
+              body: pr.body,
+              author: pr.author,
+              draft: pr.draft,
+              labels: pr.labels,
+              baseSha,
+              mergeBaseSha: baseSha,
+              headSha,
+            })
+          );
+          const ensureRevisionsAvailable = jest.fn(async () => {});
+          const sourceFactory = jest.fn(async () => ({
+            revisionGuard: {
+              loadCurrentRevision: async () => ({
+                ...admitted.facts,
+                pullRequestState: 'open' as const,
+              }),
+            },
+            oidc: { getToken: async () => 'fixture-gitlab-oidc' },
+            loadPullRequest: load,
+            ensureRevisionsAvailable,
+            lifecycleInventory: {
+              loadForPrompt: async () =>
+                ({
+                  promptTargets: [],
+                  revalidationTargets: [],
+                  inventory: { lifecycleStateHash: '8'.repeat(64) },
+                }) as never,
+              loadCurrent: async () => {
+                throw new Error('unexpected-lifecycle-read');
+              },
+            },
+          }));
+          const {
+            scmReadToken: _token,
+            scmReadTokenExpiresAt: _expiry,
+            refreshScmReadToken: _refresh,
+            ...withoutGithubCapability
+          } = gatewayInput;
+          await expect(
+            new ProductionT0ReviewRunner(
+              fetchImpl,
+              undefined,
+              sourceFactory
+            ).runWithSource({
+              ...withoutGithubCapability,
+              repository: 'group/subgroup/project',
+            })
+          ).rejects.toBe(boundary);
+          expect(load).toHaveBeenCalledWith(1);
+          expect(ensureRevisionsAvailable).toHaveBeenCalledWith({
+            workspacePath: root,
+            baseSha,
+            mergeBaseSha: baseSha,
+            headSha,
+          });
+          expect(PullRequestLoader.prototype.load).not.toHaveBeenCalled();
+          expect(
+            GitHubReviewRevisionGuard.prototype.loadCurrentRevision
+          ).not.toHaveBeenCalled();
+        } else {
+          await expect(
+            new ProductionT0ReviewRunner(fetchImpl).run(runnerInput)
+          ).rejects.toBe(boundary);
+        }
         if (mode === 'restore') {
           const original = commands[0]!;
           restored = {

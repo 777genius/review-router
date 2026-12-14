@@ -136,6 +136,8 @@ import {
   confirmReviewExecutionCancellation,
   type ReviewPublicationUnavailableFact,
   type ReviewRunAuthorization,
+  type ReviewRevisionGuardPort,
+  type ReviewOidcTokenPort,
   type RestoredReviewExecution,
 } from '../application';
 import {
@@ -257,14 +259,64 @@ const execFileAsync = promisify(execFile);
 const CODEX_RETRY_POLICY_VERSION = 'codex-semantic-retry.v1';
 const SCM_READ_TOKEN_EXPIRY_MARGIN_MS = 30_000;
 
+/** Parent-owned SCM reads; model processes receive neither this port nor its credentials. */
+export type ProductionReviewSource = Readonly<{
+  revisionGuard: ReviewRevisionGuardPort;
+  oidc: ReviewOidcTokenPort;
+  loadPullRequest(number: number): Promise<PRContext>;
+  ensureRevisionsAvailable(input: {
+    readonly workspacePath: string;
+    readonly baseSha: string;
+    readonly mergeBaseSha: string;
+    readonly headSha: string;
+  }): Promise<void>;
+  lifecycleInventory: Pick<
+    FreshGitHubLifecycleInventory,
+    'loadCurrent' | 'loadForPrompt'
+  >;
+}>;
+
+export type ProductionReviewSourceFactory = (input: {
+  readonly authorization: ReviewRunAuthorization;
+  readonly workspacePath: string;
+  readonly signal?: AbortSignal;
+}) => Promise<ProductionReviewSource>;
+
+type ExistingRunnerInput = Parameters<CodexOAuthV2ReviewRunnerPort['run']>[0];
+type ExternalSourceRunnerInput = Omit<
+  ExistingRunnerInput,
+  'scmReadToken' | 'scmReadTokenExpiresAt' | 'refreshScmReadToken'
+>;
+type ProductionRunnerInput = ExternalSourceRunnerInput &
+  Partial<
+    Pick<
+      ExistingRunnerInput,
+      'scmReadToken' | 'scmReadTokenExpiresAt' | 'refreshScmReadToken'
+    >
+  >;
+
 export class ProductionT0ReviewRunner implements CodexOAuthV2ReviewRunnerPort {
   constructor(
     private readonly fetchImpl: typeof fetch = fetch,
-    private readonly progress?: import('../application/run-t0-review-orchestration').ReviewOrchestrationProgressPort
+    private readonly progress?: import('../application/run-t0-review-orchestration').ReviewOrchestrationProgressPort,
+    private readonly sourceFactory?: ProductionReviewSourceFactory
   ) {}
 
-  async run(
-    input: Parameters<CodexOAuthV2ReviewRunnerPort['run']>[0]
+  async run(input: ExistingRunnerInput): Promise<CodexOAuthV2ReviewResult> {
+    return this.execute(input);
+  }
+
+  /** External SCM sources own their reads and do not need a GitHub capability. */
+  async runWithSource(
+    input: ExternalSourceRunnerInput
+  ): Promise<CodexOAuthV2ReviewResult> {
+    if (!this.sourceFactory || !input.accountGateway)
+      throw new Error('review_action_v2_scm_source_requires_gateway');
+    return this.execute(input);
+  }
+
+  private async execute(
+    input: ProductionRunnerInput
   ): Promise<CodexOAuthV2ReviewResult> {
     if (
       input.codexBinaryPath &&
@@ -291,7 +343,7 @@ export class ProductionT0ReviewRunner implements CodexOAuthV2ReviewRunnerPort {
   }
 
   private async runInWorkspace(
-    input: Parameters<CodexOAuthV2ReviewRunnerPort['run']>[0]
+    input: ProductionRunnerInput
   ): Promise<CodexOAuthV2ReviewResult> {
     const preparedRoute =
       input.preparedRoute ?? input.accountGateway ?? input.providerApi;
@@ -300,7 +352,9 @@ export class ProductionT0ReviewRunner implements CodexOAuthV2ReviewRunnerPort {
     const fetchImpl = signal
       ? createAccountGatewayRunFetch(this.fetchImpl, signal)
       : this.fetchImpl;
-    validateInput(input);
+    validateInput(input, this.sourceFactory !== undefined);
+    if (this.sourceFactory && !input.accountGateway)
+      throw new Error('review_action_v2_scm_source_requires_gateway');
     if (
       input.providerApi &&
       (input.accountGateway || input.preparedRoute || input.providerInstanceId)
@@ -471,24 +525,49 @@ export class ProductionT0ReviewRunner implements CodexOAuthV2ReviewRunnerPort {
       }
     }
     try {
-      const scmReadTokenProvider = createScmReadTokenProvider({
-        token: input.scmReadToken,
-        expiresAt: input.scmReadTokenExpiresAt,
-        refresh: input.refreshScmReadToken,
-      });
-      const github = createScmReadGitHubClient({
-        tokenProvider: scmReadTokenProvider,
-        token: input.scmReadToken,
-        expiresAt: input.scmReadTokenExpiresAt,
-        refresh: input.refreshScmReadToken,
-        signal,
-      });
-      const revisionGuard = new GitHubReviewRevisionGuard(github, {
-        workspaceId: authorization.facts.workspaceId,
-        repositoryConnectionId: authorization.facts.repositoryConnectionId,
-        scmRepositoryIdentityId: authorization.facts.scmRepositoryIdentityId,
-        pullRequestNumber: authorization.facts.pullRequestNumber,
-      });
+      const source = this.sourceFactory
+        ? await this.sourceFactory({
+            authorization,
+            workspacePath: input.workspacePath,
+            ...(signal ? { signal } : {}),
+          })
+        : undefined;
+      if (this.sourceFactory && !source)
+        throw new Error('review_action_v2_scm_source_unavailable');
+      const reviewOidc = source?.oidc ?? {
+        getToken: () => oidc.requestToken(input.audience),
+      };
+      if (
+        !source &&
+        (!input.scmReadToken ||
+          !input.scmReadTokenExpiresAt ||
+          !input.refreshScmReadToken)
+      )
+        throw new Error('review_action_v2_scm_capability_required');
+      const scmReadTokenProvider = source
+        ? undefined
+        : createScmReadTokenProvider({
+            token: input.scmReadToken!,
+            expiresAt: input.scmReadTokenExpiresAt!,
+            refresh: input.refreshScmReadToken!,
+          });
+      const github = source
+        ? undefined
+        : createScmReadGitHubClient({
+            tokenProvider: scmReadTokenProvider!,
+            token: input.scmReadToken!,
+            expiresAt: input.scmReadTokenExpiresAt!,
+            refresh: input.refreshScmReadToken!,
+            signal,
+          });
+      const revisionGuard =
+        source?.revisionGuard ??
+        new GitHubReviewRevisionGuard(github!, {
+          workspaceId: authorization.facts.workspaceId,
+          repositoryConnectionId: authorization.facts.repositoryConnectionId,
+          scmRepositoryIdentityId: authorization.facts.scmRepositoryIdentityId,
+          pullRequestNumber: authorization.facts.pullRequestNumber,
+        });
       const checkedOutHead = await readCheckedOutHead(
         input.workspacePath,
         signal
@@ -585,9 +664,11 @@ export class ProductionT0ReviewRunner implements CodexOAuthV2ReviewRunnerPort {
       const resolutionHistory =
         controlPlane.readCapturedResolutionHistory?.() ?? [];
 
-      const pr = await new PullRequestLoader(github).load(
-        authorization.facts.pullRequestNumber
-      );
+      const pr = source
+        ? await source.loadPullRequest(authorization.facts.pullRequestNumber)
+        : await new PullRequestLoader(github!).load(
+            authorization.facts.pullRequestNumber
+          );
       if (
         pr.baseSha.toLowerCase() !== authorization.facts.baseSha ||
         pr.headSha.toLowerCase() !== authorization.facts.headSha
@@ -638,16 +719,24 @@ export class ProductionT0ReviewRunner implements CodexOAuthV2ReviewRunnerPort {
             }
           : undefined
       );
-      await materializer.ensureAvailable({
-        checkoutRoot: path.resolve(input.workspacePath),
-        repository: input.repository,
-        scmReadToken: await scmReadTokenProvider.getToken(),
-        commitShas: [
-          authorization.facts.baseSha,
-          authorization.facts.mergeBaseSha,
-          authorization.facts.headSha,
-        ],
-      });
+      if (source)
+        await source.ensureRevisionsAvailable({
+          workspacePath: path.resolve(input.workspacePath),
+          baseSha: authorization.facts.baseSha,
+          mergeBaseSha: authorization.facts.mergeBaseSha,
+          headSha: authorization.facts.headSha,
+        });
+      else
+        await materializer.ensureAvailable({
+          checkoutRoot: path.resolve(input.workspacePath),
+          repository: input.repository,
+          scmReadToken: await scmReadTokenProvider!.getToken(),
+          commitShas: [
+            authorization.facts.baseSha,
+            authorization.facts.mergeBaseSha,
+            authorization.facts.headSha,
+          ],
+        });
       const admittedAgent = approvedOcrAgent ?? approvedAgent;
       const skillsMaterialization =
         admittedAgent?.reviewSkillsVersion === 1 ||
@@ -698,10 +787,12 @@ export class ProductionT0ReviewRunner implements CodexOAuthV2ReviewRunnerPort {
         },
       };
 
-      const lifecycleInventory = new FreshGitHubLifecycleInventory(
-        github,
-        new ReviewLedger(github, process.env.REVIEW_ROUTER_LEDGER_KEY)
-      );
+      const lifecycleInventory =
+        source?.lifecycleInventory ??
+        new FreshGitHubLifecycleInventory(
+          github!,
+          new ReviewLedger(github!, process.env.REVIEW_ROUTER_LEDGER_KEY)
+        );
       const initialLifecycle = await lifecycleInventory.loadForPrompt(
         pr.number,
         authorization.facts.headSha
@@ -736,7 +827,7 @@ export class ProductionT0ReviewRunner implements CodexOAuthV2ReviewRunnerPort {
         : undefined;
       let lifecycleOutputInvalid = false;
       const prepareLane = async (
-        input: Parameters<CodexOAuthV2ReviewRunnerPort['run']>[0],
+        input: ProductionRunnerInput,
         reviewer?: ReviewReviewerPlanReviewerV1,
         slotBudget?: ReviewerSlotBudget,
         bootstrapFailure = false
@@ -899,7 +990,7 @@ export class ProductionT0ReviewRunner implements CodexOAuthV2ReviewRunnerPort {
             dependencies: {
               controlPlane,
               revisionGuard,
-              oidc: { getToken: () => oidc.requestToken(input.audience) },
+              oidc: reviewOidc,
               invocationManifestAssembler:
                 new GeneratedProviderInvocationManifestAssembler(
                   authorization,
@@ -1791,9 +1882,7 @@ export class ProductionT0ReviewRunner implements CodexOAuthV2ReviewRunnerPort {
             ...(prDescription ? { prDescription } : {}),
             controlPlane,
             revisionGuard,
-            oidc: {
-              getToken: () => oidc.requestToken(input.audience),
-            },
+            oidc: reviewOidc,
             invocationManifestAssembler:
               new GeneratedProviderInvocationManifestAssembler(
                 authorization,
@@ -2860,9 +2949,14 @@ export function createProductionT0ReviewRunner(
   input: {
     readonly fetchImpl?: typeof fetch;
     readonly progress?: import('../application/run-t0-review-orchestration').ReviewOrchestrationProgressPort;
+    readonly sourceFactory?: ProductionReviewSourceFactory;
   } = {}
 ): CodexOAuthV2ReviewRunnerPort {
-  return new ProductionT0ReviewRunner(input.fetchImpl, input.progress);
+  return new ProductionT0ReviewRunner(
+    input.fetchImpl,
+    input.progress,
+    input.sourceFactory
+  );
 }
 
 function reviewMemoryBinding(authorization: ReviewRunAuthorization) {
@@ -3522,7 +3616,7 @@ export function selectDirectOpenRouterProvider(config: ReviewConfig): string {
 }
 
 async function applyReviewRuntimeConfig(
-  input: Parameters<CodexOAuthV2ReviewRunnerPort['run']>[0],
+  input: ProductionRunnerInput,
   fetchImpl: typeof fetch,
   oidc: GitHubActionsOidcTokenProvider
 ): Promise<string | undefined> {
@@ -3548,7 +3642,7 @@ async function applyReviewRuntimeConfig(
 }
 
 async function withRunnerEnvironment<T>(
-  input: Parameters<CodexOAuthV2ReviewRunnerPort['run']>[0],
+  input: ProductionRunnerInput,
   operation: () => Promise<T>
 ): Promise<T> {
   const previousCwd = process.cwd();
@@ -3585,15 +3679,23 @@ async function withRunnerEnvironment<T>(
 
 function validateInput(
   input: Pick<
-    Parameters<CodexOAuthV2ReviewRunnerPort['run']>[0],
+    ProductionRunnerInput,
     'repository' | 'scmReadToken' | 'scmReadTokenExpiresAt'
-  >
+  >,
+  externalSource = false
 ): void {
-  validateScmReadCapability({
-    token: input.scmReadToken,
-    expiresAt: input.scmReadTokenExpiresAt,
-  });
-  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(input.repository)) {
+  if (!externalSource)
+    validateScmReadCapability({
+      token: input.scmReadToken ?? '',
+      expiresAt: input.scmReadTokenExpiresAt ?? '',
+    });
+  if (
+    !(
+      externalSource
+        ? /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+$/
+        : /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
+    ).test(input.repository)
+  ) {
     throw new Error('review_action_v2_repository_invalid');
   }
 }

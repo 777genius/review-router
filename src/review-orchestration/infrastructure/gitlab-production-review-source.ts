@@ -50,18 +50,20 @@ export function createServerBackedGitLabReviewSourceFactory(input: {
   return createGitLabProductionReviewSourceFactory({
     createRevisionGuard: client.revisionGuard,
     readMetadata: client.readMetadata,
-    createLifecycleInventory: input.createLifecycleInventory ?? ((authorization) =>
-      createGitLabReviewLifecycleInventory({
-        apiUrl: input.apiUrl,
-        authorization: () => {
-          const current = input.currentAuthorization?.() ?? authorization;
-          if (current.authorizationId !== authorization.authorizationId)
-            throw new Error('review_action_v2_authorization_input_mismatch');
-          return current;
-        },
-        ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
-        ...(input.signal ? { signal: input.signal } : {}),
-      })),
+    createLifecycleInventory:
+      input.createLifecycleInventory ??
+      ((authorization) =>
+        createGitLabReviewLifecycleInventory({
+          apiUrl: input.apiUrl,
+          authorization: () => {
+            const current = input.currentAuthorization?.() ?? authorization;
+            if (current.authorizationId !== authorization.authorizationId)
+              throw new Error('review_action_v2_authorization_input_mismatch');
+            return current;
+          },
+          ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+          ...(input.signal ? { signal: input.signal } : {}),
+        })),
     oidc: input.oidc,
   });
 }

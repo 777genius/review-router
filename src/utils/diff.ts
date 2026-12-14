@@ -364,15 +364,12 @@ export function filterDiffByFiles(
     const isHeader = normalizedLine.startsWith('diff --git ');
     if (isHeader) {
       pushChunkIfIncluded();
-      const match = normalizedLine.match(/^diff --git\s+a\/(.+?)\s+b\/(.+)$/);
-      if (!match) {
+      const paths = parseGitDiffHeader(normalizedLine);
+      if (!paths) {
         currentChunk.push(line);
         continue;
       }
-      const rawA = match[1].trim();
-      const rawB = match[2].trim();
-      const aPath = unquoteGitPath(rawA);
-      const bPath = unquoteGitPath(rawB);
+      const [aPath, bPath] = paths;
       // Check both paths to correctly handle renames/moves
       includeCurrent = target.has(bPath) || target.has(aPath);
       currentChunk.push(line);
@@ -445,11 +442,11 @@ export function recoverDiffForFiles(
 
 function extractDiffPaths(diff: string): Set<string> {
   const paths = new Set<string>();
-  const header = /^diff --git\s+a\/(.+?)\s+b\/(.+)$/gm;
-  let match: RegExpExecArray | null;
-  while ((match = header.exec(diff)) !== null) {
-    paths.add(unquoteGitPath(match[1].trim()));
-    paths.add(unquoteGitPath(match[2].trim()));
+  for (const line of diff.split('\n')) {
+    const parsed = parseGitDiffHeader(line.replace(/\r$/, ''));
+    if (!parsed) continue;
+    paths.add(parsed[0]);
+    paths.add(parsed[1]);
   }
   return paths;
 }
@@ -566,11 +563,10 @@ function splitDiffIntoChunks(diff: string): DiffChunk[] {
 
   for (const line of lines) {
     const normalizedLine = line.replace(/\r$/, '');
-    const match = normalizedLine.match(/^diff --git\s+a\/(.+?)\s+b\/(.+)$/);
-    if (match) {
+    if (normalizedLine.startsWith('diff --git ')) {
       push();
-      currentA = unquoteGitPath(match[1].trim());
-      currentB = unquoteGitPath(match[2].trim());
+      const paths = parseGitDiffHeader(normalizedLine);
+      if (paths) [currentA, currentB] = paths;
     }
     current.push(line);
   }
@@ -641,31 +637,44 @@ function shellQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
-function unquoteGitPath(path: string): string {
-  // Git may quote paths with spaces or special chars using C-style escapes
-  if (path.startsWith('"') && path.endsWith('"')) {
-    path = path.slice(1, -1);
+function parseGitDiffHeader(line: string): [string, string] | null {
+  const match = line.match(
+    /^diff --git ("(?:\\.|[^"\\])*"|a\/.*?) ("(?:\\.|[^"\\])*"|b\/.*)$/
+  );
+  if (!match) return null;
+  const a = unquoteGitPath(match[1]);
+  const b = unquoteGitPath(match[2]);
+  if (!a?.startsWith('a/') || !b?.startsWith('b/')) return null;
+  return [a.slice(2), b.slice(2)];
+}
+
+/** Git quotes non-ASCII paths as octal UTF-8 bytes, not Unicode code points. */
+function unquoteGitPath(path: string): string | null {
+  if (!path.startsWith('"')) return path;
+  if (!path.endsWith('"')) return null;
+  const body = path.slice(1, -1);
+  const bytes: Buffer[] = [];
+  let start = 0;
+  const escaped: Record<string, number> = {
+    a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13,
+    '"': 34, '\\': 92,
+  };
+  for (let index = 0; index < body.length; index++) {
+    if (body[index] !== '\\') continue;
+    bytes.push(Buffer.from(body.slice(start, index), 'utf8'));
+    const octal = body.slice(index + 1, index + 4);
+    if (/^[0-7]{3}$/.test(octal)) {
+      const value = parseInt(octal, 8);
+      if (value > 255) return null;
+      bytes.push(Buffer.from([value]));
+      index += 3;
+    } else {
+      const value = escaped[body[++index]];
+      if (value === undefined) return null;
+      bytes.push(Buffer.from([value]));
+    }
+    start = index + 1;
   }
-  // Unescape common sequences produced by git (\" and \\ and \t etc.)
-  try {
-    path = path.replace(/\\([\\"tnr])/g, (_m, ch) => {
-      switch (ch) {
-        case '\\':
-          return '\\';
-        case '"':
-          return '"';
-        case 't':
-          return '\t';
-        case 'n':
-          return '\n';
-        case 'r':
-          return '\r';
-        default:
-          return ch;
-      }
-    });
-  } catch {
-    // If anything goes wrong, fall back to raw path
-  }
-  return path;
+  bytes.push(Buffer.from(body.slice(start), 'utf8'));
+  return Buffer.concat(bytes).toString('utf8');
 }

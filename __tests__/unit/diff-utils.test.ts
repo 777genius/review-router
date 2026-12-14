@@ -2,7 +2,49 @@ import {
   chooseBestAddedLineForComment,
   mapAddedLines,
   trimDiff,
+  filterDiffByFiles,
+  recoverDiffForFiles,
+  compactDiffForPrompt,
 } from '../../src/utils/diff';
+
+describe('Git diff paths', () => {
+  const quoted = [
+    String.raw`diff --git "a/\320\277\321\200\320\270\320\262\320\265\321\202.ts" "b/\320\277\321\200\320\270\320\262\320\265\321\202.ts"`,
+    '--- old',
+    '+++ new',
+    '@@ -0,0 +1 @@',
+    '+unsafeCall()',
+  ].join('\n');
+  const plain = [
+    'diff --git a/other.ts b/other.ts',
+    '@@ -0,0 +1 @@',
+    '+other()',
+  ].join('\n');
+  const files = [{ filename: 'привет.ts', status: 'added' }];
+
+  it('selects and recovers Git-quoted UTF-8 paths without dropping the patch', () => {
+    const diff = `${quoted}\n${plain}`;
+    expect(filterDiffByFiles(diff, files)).toBe(quoted);
+    expect(recoverDiffForFiles(diff, files)).toEqual({
+      diff: quoted,
+      unavailableFiles: [],
+    });
+  });
+
+  it('keeps quoted and unquoted files separate when compacting a diff', () => {
+    const result = compactDiffForPrompt(
+      `${quoted}\n${plain}`,
+      [
+        { ...files[0], additions: 1, deletions: 0, changes: 1 },
+        { filename: 'other.ts', status: 'added', additions: 1, deletions: 0, changes: 1 },
+      ],
+      { enabled: true }
+    );
+    expect(result.diff).toContain('+unsafeCall()');
+    expect(result.diff).toContain('+other()');
+    expect(result.summaryOnlyFiles).toEqual([]);
+  });
+});
 
 describe('mapAddedLines', () => {
   it('maps added lines to absolute new-file line numbers', () => {

@@ -281,6 +281,17 @@ describe('ReviewActionV2ControlPlaneAdapter', () => {
     ).toThrow();
   });
 
+  it('continues a verified restored receipt without creating a new run', () => {
+    const execute = jest.fn();
+    const receipt = { ...authorizationResponse(), status: ReviewRunAuthorizationResultStatus.Restored };
+    const adapter = ReviewActionV2ControlPlaneAdapter.fromExistingAuthorizationReceipt(
+      { execute } as unknown as ReviewActionV2Client,
+      receipt
+    );
+    expect(adapter.currentAuthorization()).toEqual(projectReviewRunAuthorization(receipt));
+    expect(execute).not.toHaveBeenCalled();
+  });
+
   it('projects the same native workflow receipt without repeating authorize', async () => {
     const receipt = {
       status: ReviewRunAuthorizationResultStatus.Authorized,

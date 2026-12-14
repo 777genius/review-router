@@ -125,6 +125,19 @@ export class ReviewActionV2ControlPlaneAdapter
     if (snapshot.status !== ReviewRunAuthorizationResultStatus.Authorized) {
       throw new Error('review_action_v2_fresh_authorization_required');
     }
+    return ReviewActionV2ControlPlaneAdapter.fromExistingAuthorizationReceipt(
+      client,
+      snapshot
+    );
+  }
+
+  /** Continue a verified provider-specific admission, including a durable retry.
+   * The caller must obtain the receipt from the trusted admission endpoint. */
+  static fromExistingAuthorizationReceipt(
+    client: ReviewActionV2Client,
+    receipt: ReviewRunAuthorizeResult
+  ): ReviewActionV2ControlPlaneAdapter {
+    const snapshot = structuredClone(receipt);
     const authorization = projectReviewRunAuthorization(snapshot);
     const adapter = new ReviewActionV2ControlPlaneAdapter(client);
     adapter.activeAuthorization = authorization;

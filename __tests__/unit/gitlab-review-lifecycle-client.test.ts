@@ -46,6 +46,19 @@ describe('GitLab review lifecycle inventory', () => {
     expect(result.revalidationTargets[0]?.trusted).toBe(false);
     expect(result.promptTargets[0]?.viewerCanResolve).toBe(false);
   });
+  it('requires the exact prior publication receipt before confirming a resolved discussion', async () => {
+    const inventory = createGitLabReviewLifecycleInventory({ apiUrl: 'https://reviewrouter.example', authorization: () => auth as never,
+      fetchImpl: jest.fn().mockResolvedValue(Response.json(response([{ ...thread, isResolved: true }]))) });
+    const lineageId = `rrl_${'1'.repeat(32)}`;
+    const scope = { scmRepositoryIdentityId: 'identity', pullRequestNumber: 5, baseSha: auth.facts.baseSha,
+      reviewedHeadSha: head, reviewRevisionHash: auth.facts.reviewRevisionHash };
+    const priorLineageHints = [{ lineageId, trustedMarker: fingerprint }] as never;
+    const appliedResolutions = [{ lineageId, targetId, threadId, markerFingerprint: fingerprint, resolvedAt: '2026-12-14T00:01:00.000Z' }];
+    const result = await inventory.loadCurrent({ scope, priorLineageHints, appliedResolutions });
+    expect(result.resolvedObservations).toEqual([{ lineageId, trustedMarker: fingerprint, confirmed: true }]);
+    const withoutReceipt = await inventory.loadCurrent({ scope, priorLineageHints, appliedResolutions: [] });
+    expect(withoutReceipt.resolvedObservations).toEqual([{ lineageId, trustedMarker: fingerprint, confirmed: false }]);
+  });
   it.each([
     { ...thread, body: 'tampered' },
     { ...thread, markerFingerprint: '9'.repeat(64) },

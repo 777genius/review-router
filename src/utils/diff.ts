@@ -639,7 +639,7 @@ function shellQuote(value: string): string {
 
 function parseGitDiffHeader(line: string): [string, string] | null {
   const match = line.match(
-    /^diff --git ("(?:\\.|[^"\\])*"|a\/.*?) ("(?:\\.|[^"\\])*"|b\/.*)$/
+    /^diff --git[ \t]+("(?:\\.|[^"\\])*"|a\/.*?)[ \t]+("(?:\\.|[^"\\])*"|b\/.*)$/
   );
   if (!match) return null;
   const a = unquoteGitPath(match[1]);

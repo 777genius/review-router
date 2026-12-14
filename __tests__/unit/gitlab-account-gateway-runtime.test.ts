@@ -176,6 +176,39 @@ describe('protected GitLab account gateway runtime', () => {
     expect(close).toHaveBeenCalledWith('completed');
     expect(cleanup).toHaveBeenCalledTimes(1);
   });
+  it.each(['close', 'cleanup'])(
+    'does not report success when %s is unconfirmed',
+    async (failure) => {
+      const close = jest
+        .fn()
+        .mockResolvedValue({ httpStatus: failure === 'close' ? 500 : 200 });
+      const cleanup = jest.fn().mockImplementation(async () => {
+        if (failure === 'cleanup') throw new Error('cleanup failed');
+      });
+      jest
+        .mocked(AccountGatewayModelTransport)
+        .mockImplementation(
+          () => ({ close, cancelInference: jest.fn() }) as never
+        );
+      jest
+        .mocked(prepareAccountGatewayReviewerSession)
+        .mockImplementation(async (options) => {
+          options.registerCleanup(cleanup);
+          return { reviewer, modelTransport: {} } as never;
+        });
+      jest.mocked(ProductionT0ReviewRunner).mockImplementation(
+        () =>
+          ({
+            runWithSource: jest.fn().mockResolvedValue({ outcome: 'completed' }),
+          }) as never
+      );
+      await expect(runGitLabAccountGatewayRuntime(input)).rejects.toThrow(
+        'gitlab_review_runtime_cleanup_unconfirmed'
+      );
+      expect(cleanup).toHaveBeenCalledTimes(1);
+      expect(close).toHaveBeenCalledTimes(1);
+    }
+  );
   it('refuses CI credentials in the engine environment before preparing reviewers', async () => {
     process.env.CI_JOB_TOKEN = 'secret';
     await expect(runGitLabAccountGatewayRuntime(input)).rejects.toThrow(

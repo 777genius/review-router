@@ -217,6 +217,9 @@ describe('GitLab review lifecycle inventory', () => {
     { ...thread, markerFingerprint: '9'.repeat(64) },
     { ...thread, targetId: 'rrt_0000000000000000' },
     { ...thread, position: { ...thread.position, newPath: '../escape' } },
+    { ...thread, position: { ...thread.position, newPath: 'dir/\u0000file' } },
+    { ...thread, position: { ...thread.position, newPath: 'dir/\u007ffile' } },
+    { ...thread, position: { ...thread.position, newPath: 'dir\\file' } },
   ])('rejects altered identity, text, or unsafe paths', async (candidate) => {
     const inventory = createGitLabReviewLifecycleInventory({
       apiUrl: 'https://reviewrouter.example',

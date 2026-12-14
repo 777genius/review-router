@@ -31,6 +31,11 @@ export async function runGitLabAccountGatewayRuntime(input: {
   readonly receipt: ReviewRunAuthorizeResult;
   readonly runtimeConfig: unknown;
   readonly oidc: ReviewOidcTokenPort;
+  readonly renewAuthorization: NonNullable<
+    Parameters<
+      typeof ReviewActionV2ControlPlaneAdapter.fromExistingAuthorizationReceipt
+    >[2]
+  >;
   readonly signal: AbortSignal;
   readonly fetchImpl?: typeof fetch;
 }) {
@@ -72,7 +77,8 @@ export async function runGitLabAccountGatewayRuntime(input: {
   const controlPlane =
     ReviewActionV2ControlPlaneAdapter.fromExistingAuthorizationReceipt(
       client,
-      input.receipt
+      input.receipt,
+      input.renewAuthorization
     );
   const authorization = controlPlane.currentAuthorization();
   const legacyReviewer = reviewerPlan

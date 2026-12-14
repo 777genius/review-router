@@ -1377,9 +1377,7 @@ export class ProductionT0ReviewRunner implements CodexOAuthV2ReviewRunnerPort {
                 ...(prDescription ? { prDescription } : {}),
                 controlPlane,
                 revisionGuard,
-                oidc: {
-                  getToken: () => oidc.requestToken(input.audience),
-                },
+                oidc: reviewOidc,
                 invocationManifestAssembler:
                   new GeneratedProviderInvocationManifestAssembler(
                     authorization,

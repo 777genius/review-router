@@ -404,6 +404,23 @@ describe('ReviewActionV2ControlPlaneAdapter', () => {
     );
   });
 
+  it('uses the provider-specific renewal while preserving normal scope validation', async () => {
+    const executeWithMetadata = jest.fn();
+    const renew = jest.fn().mockResolvedValue({ serverTime: '2026-07-22T12:00:00.000Z', result: {
+      status: ReviewRunAuthorizationResultStatus.Renewed, authorizationId: authorization.authorizationId,
+      authorizationToken: 'new-scoped-token', mutationEpoch: authorization.mutationEpoch,
+      expiresAt: '2026-07-22T14:00:00.000Z',
+    } });
+    const adapter = ReviewActionV2ControlPlaneAdapter.fromExistingAuthorizationReceipt(
+      { executeWithMetadata } as unknown as ReviewActionV2Client, authorizationResponse(), renew
+    );
+    const result = await adapter.renewAuthorization(renewalInput());
+    expect(result.authorization.authorizationToken).toBe('new-scoped-token');
+    expect(adapter.currentAuthorization()).toEqual(result.authorization);
+    expect(renew).toHaveBeenCalledWith(renewalInput());
+    expect(executeWithMetadata).not.toHaveBeenCalled();
+  });
+
   it('recovers renewal after two HTML530 responses using the same request frame', async () => {
     const input = renewalInput();
     const fixture = reviewActionV2GoldenFixtures.review_run_renew;

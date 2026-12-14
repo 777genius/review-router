@@ -104,6 +104,7 @@ const input = {
   receipt: { status: 'authorized' } as never,
   runtimeConfig: {},
   oidc: { getToken: async () => 'parent-only' },
+  renewAuthorization: jest.fn(),
   signal: new AbortController().signal,
 };
 

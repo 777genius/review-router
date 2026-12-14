@@ -15,6 +15,7 @@ import type {
   ProductionReviewSourceFactory,
 } from './production-t0-review-runner';
 import { createGitLabReviewMetadataClient } from './gitlab-review-metadata-client';
+import { createGitLabReviewLifecycleInventory } from './gitlab-review-lifecycle-client';
 
 type Metadata = Pick<
   GitLabReviewInput,
@@ -34,9 +35,10 @@ const exec = promisify(execFile);
 export function createServerBackedGitLabReviewSourceFactory(input: {
   readonly apiUrl: string;
   readonly oidc: ReviewOidcTokenPort;
-  readonly createLifecycleInventory: (
+  readonly createLifecycleInventory?: (
     authorization: ReviewRunAuthorization
   ) => ProductionReviewSource['lifecycleInventory'];
+  readonly currentAuthorization?: () => ReviewRunAuthorization;
   readonly fetchImpl?: typeof fetch;
   readonly signal?: AbortSignal;
 }): ProductionReviewSourceFactory {
@@ -48,7 +50,13 @@ export function createServerBackedGitLabReviewSourceFactory(input: {
   return createGitLabProductionReviewSourceFactory({
     createRevisionGuard: client.revisionGuard,
     readMetadata: client.readMetadata,
-    createLifecycleInventory: input.createLifecycleInventory,
+    createLifecycleInventory: input.createLifecycleInventory ?? ((authorization) =>
+      createGitLabReviewLifecycleInventory({
+        apiUrl: input.apiUrl,
+        authorization: input.currentAuthorization ?? (() => authorization),
+        ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+        ...(input.signal ? { signal: input.signal } : {}),
+      })),
     oidc: input.oidc,
   });
 }

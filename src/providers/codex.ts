@@ -3,6 +3,7 @@ import { Finding, ReviewResult } from '../types';
 import { logger } from '../utils/logger';
 import { redactSensitiveText } from '../utils/redaction';
 import { spawn, spawnSync } from 'child_process';
+import { prepareGitLabModelSandbox } from '../gitlab-model-sandbox';
 import * as fs from 'fs/promises';
 import * as fsSync from 'fs';
 import * as os from 'os';
@@ -905,14 +906,18 @@ export class CodexProvider extends Provider {
     // Write prompt to temporary file to avoid TTY check issues
     // Use restrictive permissions (0600) since prompt may contain sensitive PR diffs
     const runId = crypto.randomBytes(8).toString('hex');
-    const tmpFile = path.join(os.tmpdir(), `codex-prompt-${runId}.txt`);
-    const outputFile = path.join(os.tmpdir(), `codex-output-${runId}.txt`);
+    const runDirectory = process.env.REVIEWROUTER_GITLAB_SANDBOX_ROOT
+      ? await fs.mkdtemp(path.join(os.tmpdir(), 'reviewrouter-model-io-'))
+      : undefined;
+    const ioDirectory = runDirectory ?? os.tmpdir();
+    const tmpFile = path.join(ioDirectory, `codex-prompt-${runId}.txt`);
+    const outputFile = path.join(ioDirectory, `codex-output-${runId}.txt`);
     const cliSchemaEnabled = prepared
       ? prepared.argsTemplate.includes('--output-schema')
       : supportsCliOutputSchema(this.options.modelProvider);
     const schemaFile =
       options.outputSchema && cliSchemaEnabled
-        ? path.join(os.tmpdir(), `codex-schema-${runId}.json`)
+        ? path.join(ioDirectory, `codex-schema-${runId}.json`)
         : undefined;
     const waitForProcessClose = Boolean(
       this.modelTransport || this.options.waitForProcessClose
@@ -986,6 +991,16 @@ export class CodexProvider extends Provider {
       // This avoids both "stdin is not a terminal" error and shell injection
       fd = await fs.open(tmpFile, 'r');
       const fdNum = fd.fd;
+      const command = prepareGitLabModelSandbox({
+        binary: bin,
+        args,
+        cwd: prepared?.cwd ?? options.cwd ?? process.cwd(),
+        environment:
+          prepared?.environment ??
+          this.buildSafeEnv(options.includeWorkspaceEnv !== false),
+        ...(runDirectory ? { scratchDirectory: runDirectory } : {}),
+        ...(runDirectory && schemaFile ? { readonlyFiles: [schemaFile] } : {}),
+      });
 
       const { stdout, stderr } = await new Promise<{
         stdout: string;
@@ -995,13 +1010,11 @@ export class CodexProvider extends Provider {
           reject(abortError());
           return;
         }
-        const proc = spawn(bin, args, {
+        const proc = spawn(command.binary, command.args, {
           stdio: [fdNum, 'pipe', 'pipe'],
           detached: true,
-          cwd: prepared?.cwd ?? options.cwd ?? process.cwd(),
-          env:
-            prepared?.environment ??
-            this.buildSafeEnv(options.includeWorkspaceEnv !== false),
+          cwd: command.cwd,
+          env: command.environment,
         });
 
         let stdout = '';
@@ -1139,6 +1152,8 @@ export class CodexProvider extends Provider {
       } catch {
         // Ignore cleanup errors
       }
+      if (runDirectory)
+        await fs.rm(runDirectory, { recursive: true, force: true });
     }
   }
 

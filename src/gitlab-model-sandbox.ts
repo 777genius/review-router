@@ -19,6 +19,7 @@ type Command = Readonly<{
   environment: Readonly<NodeJS.ProcessEnv>;
   /** A run-specific directory containing the agent's output and schema. */
   scratchDirectory?: string | undefined;
+  readonlyFiles?: readonly string[] | undefined;
 }>;
 
 /** Construct the model-only sandbox. The trusted launcher sets the root only
@@ -67,11 +68,47 @@ export function prepareGitLabModelSandbox(input: Command): Command {
     { path: checkedDirectory(workspace, root), readonly: false },
     { path: homeMount, readonly: false },
   ];
+  const readonlyFiles: string[] = [];
+  const transcript = input.environment.REVIEWROUTER_CONTEXT_TRANSCRIPT_PATH;
+  const replay = input.environment.REVIEWROUTER_CONTEXT_REPLAY_MATERIAL_PATH;
+  if (transcript !== undefined || replay !== undefined) {
+    if (
+      !transcript ||
+      !replay ||
+      basename(transcript) !== 'transcript.json' ||
+      basename(replay) !== 'replay-material.json' ||
+      dirname(transcript) !== dirname(replay) ||
+      input.environment.REVIEWROUTER_CONTEXT_ROOT !== workspace
+    )
+      throw new Error('gitlab_model_sandbox_unavailable');
+    const context = checkedDirectory(dirname(transcript), temp);
+    if (!basename(context).startsWith('reviewrouter-context-gateway-'))
+      throw new Error('gitlab_model_sandbox_unavailable');
+    const gateway = join(context, 'context-gateway.cjs');
+    if (realpathSync(gateway) !== gateway || !lstatSync(gateway).isFile())
+      throw new Error('gitlab_model_sandbox_unavailable');
+    mounts.push({ path: context, readonly: false });
+    // The agent can write the transcript, but cannot replace the attested
+    // gateway executable within the writable per-session directory.
+    readonlyFiles.push(gateway);
+  }
   if (input.scratchDirectory) {
     const scratch = checkedDirectory(input.scratchDirectory, temp);
     if (!basename(scratch).startsWith('reviewrouter-model-io-'))
       throw new Error('gitlab_model_sandbox_unavailable');
     mounts.push({ path: scratch, readonly: false });
+  }
+  for (const file of input.readonlyFiles ?? []) {
+    if (
+      !input.scratchDirectory ||
+      !isAbsolute(file) ||
+      resolve(file) !== file ||
+      !inside(file, input.scratchDirectory) ||
+      realpathSync(file) !== file ||
+      !lstatSync(file).isFile()
+    )
+      throw new Error('gitlab_model_sandbox_unavailable');
+    readonlyFiles.push(file);
   }
   const binary = resolve(input.binary);
   if (!isAbsolute(input.binary) || realpathSync(binary) !== binary)
@@ -136,6 +173,7 @@ export function prepareGitLabModelSandbox(input: Command): Command {
       mount.path,
       mount.path,
     ]),
+    ...readonlyFiles.flatMap((file) => ['--ro-bind', file, file]),
     '--chdir',
     cwd,
     '--',

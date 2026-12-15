@@ -29,6 +29,7 @@ import type {
 
 import { createHash } from 'crypto';
 import { spawn } from 'child_process';
+import { prepareGitLabModelSandbox } from '../../gitlab-model-sandbox';
 import * as fs from 'fs';
 import * as path from 'path';
 import { mapLinesToPositions } from '../../utils/diff';
@@ -542,9 +543,15 @@ export function runOcrReviewProcess(input: {
   readonly signal: AbortSignal;
 }): Promise<OcrReviewProcessResult> {
   return new Promise((resolve) => {
-    const child = spawn(input.binaryPath, [...input.argv], {
+    const command = prepareGitLabModelSandbox({
+      binary: input.binaryPath,
+      args: input.argv,
       cwd: input.cwd,
-      env: { ...input.env },
+      environment: input.env,
+    });
+    const child = spawn(command.binary, [...command.args], {
+      cwd: command.cwd,
+      env: command.environment,
       shell: false,
       detached: process.platform !== 'win32',
       stdio: ['ignore', 'pipe', 'pipe'],

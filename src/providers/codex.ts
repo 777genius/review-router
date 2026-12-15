@@ -906,8 +906,11 @@ export class CodexProvider extends Provider {
     // Write prompt to temporary file to avoid TTY check issues
     // Use restrictive permissions (0600) since prompt may contain sensitive PR diffs
     const runId = crypto.randomBytes(8).toString('hex');
-    const runDirectory = process.env.REVIEWROUTER_GITLAB_SANDBOX_ROOT
-      ? await fs.mkdtemp(path.join(os.tmpdir(), 'reviewrouter-model-io-'))
+    const sandboxRoot = process.env.REVIEWROUTER_GITLAB_SANDBOX_ROOT;
+    const runDirectory = sandboxRoot
+      ? await fs.mkdtemp(
+          path.join(sandboxRoot, 'tmp', 'reviewrouter-model-io-')
+        )
       : undefined;
     const ioDirectory = runDirectory ?? os.tmpdir();
     const tmpFile = path.join(ioDirectory, `codex-prompt-${runId}.txt`);

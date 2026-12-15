@@ -134991,7 +134991,10 @@ ${JSON.stringify(outputSchema)}` : prompt;
   }
   async runCliWithStdin(bin, stdin, timeoutMs, options, prepared) {
     const runId = crypto4.randomBytes(8).toString("hex");
-    const runDirectory = process.env.REVIEWROUTER_GITLAB_SANDBOX_ROOT ? await fs7.mkdtemp(path6.join(os3.tmpdir(), "reviewrouter-model-io-")) : void 0;
+    const sandboxRoot = process.env.REVIEWROUTER_GITLAB_SANDBOX_ROOT;
+    const runDirectory = sandboxRoot ? await fs7.mkdtemp(
+      path6.join(sandboxRoot, "tmp", "reviewrouter-model-io-")
+    ) : void 0;
     const ioDirectory = runDirectory ?? os3.tmpdir();
     const tmpFile = path6.join(ioDirectory, `codex-prompt-${runId}.txt`);
     const outputFile = path6.join(ioDirectory, `codex-output-${runId}.txt`);

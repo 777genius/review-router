@@ -1,0 +1,169 @@
+import { lstatSync, realpathSync } from 'node:fs';
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from 'node:path';
+
+const sandbox = '/usr/bin/bwrap';
+const rootPrefix = '/tmp/reviewrouter-gitlab-engine-';
+
+type Command = Readonly<{
+  binary: string;
+  args: readonly string[];
+  cwd: string;
+  environment: Readonly<NodeJS.ProcessEnv>;
+  /** A run-specific directory containing the agent's output and schema. */
+  scratchDirectory?: string | undefined;
+}>;
+
+/** Construct the model-only sandbox. The trusted launcher sets the root only
+ * for GitLab jobs; other runtimes retain their existing process behavior. */
+export function prepareGitLabModelSandbox(input: Command): Command {
+  const root = process.env.REVIEWROUTER_GITLAB_SANDBOX_ROOT;
+  if (root === undefined) return input;
+  if (
+    process.platform !== 'linux' ||
+    !root.startsWith(rootPrefix) ||
+    dirname(root) !== '/tmp' ||
+    resolve(root) !== root ||
+    realpathSync(root) !== root
+  )
+    throw new Error('gitlab_model_sandbox_unavailable');
+  const executable = lstatSync(sandbox);
+  if (
+    !executable.isFile() ||
+    executable.uid !== 0 ||
+    (executable.mode & 0o022) !== 0
+  )
+    throw new Error('gitlab_model_sandbox_unavailable');
+  const workspace = join(root, 'workspace');
+  const temp = join(root, 'tmp');
+  const cwd =
+    input.cwd === workspace
+      ? checkedDirectory(workspace, root)
+      : checkedDirectory(input.cwd, workspace);
+  const home = input.environment.HOME;
+  if (!home) throw new Error('gitlab_model_sandbox_unavailable');
+  const realHome = checkedDirectory(home, temp);
+  // Each reviewer has a dedicated private directory. OCR keeps configuration
+  // and output as siblings of its home, so mount its run directory instead.
+  const parent = dirname(realHome);
+  const homeMount = basename(parent).startsWith('reviewrouter-ocr-run-')
+    ? checkedDirectory(parent, temp)
+    : realHome;
+  if (
+    !(
+      basename(homeMount).startsWith('reviewrouter-reviewer-') ||
+      basename(homeMount).startsWith('reviewrouter-ocr-run-')
+    )
+  )
+    throw new Error('gitlab_model_sandbox_unavailable');
+  const mounts: Array<{ path: string; readonly: boolean }> = [
+    { path: checkedDirectory(workspace, root), readonly: false },
+    { path: homeMount, readonly: false },
+  ];
+  if (input.scratchDirectory) {
+    const scratch = checkedDirectory(input.scratchDirectory, temp);
+    if (!basename(scratch).startsWith('reviewrouter-model-io-'))
+      throw new Error('gitlab_model_sandbox_unavailable');
+    mounts.push({ path: scratch, readonly: false });
+  }
+  const binary = resolve(input.binary);
+  if (!isAbsolute(input.binary) || realpathSync(binary) !== binary)
+    throw new Error('gitlab_model_sandbox_unavailable');
+  if (!inside(binary, '/usr')) {
+    const binaryDir = checkedDirectory(dirname(binary), temp);
+    if (!basename(binaryDir).startsWith('reviewrouter-ocr-binary-'))
+      throw new Error('gitlab_model_sandbox_unavailable');
+    mounts.push({ path: binaryDir, readonly: true });
+  }
+  const dirs = new Set<string>([root, temp]);
+  for (const mount of mounts) {
+    let parentDir = dirname(mount.path);
+    while (parentDir !== '/tmp') {
+      if (!inside(parentDir, root) && parentDir !== root)
+        throw new Error('gitlab_model_sandbox_unavailable');
+      dirs.add(parentDir);
+      parentDir = dirname(parentDir);
+    }
+  }
+  const args = [
+    '--unshare-user',
+    '--unshare-pid',
+    '--die-with-parent',
+    '--proc',
+    '/proc',
+    '--dev',
+    '/dev',
+    '--ro-bind',
+    '/usr',
+    '/usr',
+    '--symlink',
+    'usr/bin',
+    '/bin',
+    '--symlink',
+    'usr/lib',
+    '/lib',
+    '--symlink',
+    'usr/lib64',
+    '/lib64',
+    '--dir',
+    '/etc',
+    '--ro-bind-try',
+    '/etc/ssl',
+    '/etc/ssl',
+    '--ro-bind-try',
+    '/etc/resolv.conf',
+    '/etc/resolv.conf',
+    '--ro-bind-try',
+    '/etc/hosts',
+    '/etc/hosts',
+    '--ro-bind-try',
+    '/etc/nsswitch.conf',
+    '/etc/nsswitch.conf',
+    '--tmpfs',
+    '/tmp',
+    ...[...dirs]
+      .sort((a, b) => a.length - b.length)
+      .flatMap((dir) => ['--dir', dir]),
+    ...mounts.flatMap((mount) => [
+      mount.readonly ? '--ro-bind' : '--bind',
+      mount.path,
+      mount.path,
+    ]),
+    '--chdir',
+    cwd,
+    '--',
+    binary,
+    ...input.args,
+  ];
+  return {
+    binary: sandbox,
+    args,
+    cwd,
+    environment: { ...input.environment, TMPDIR: '/tmp', RUNNER_TEMP: '/tmp' },
+  };
+}
+
+function checkedDirectory(path: string, parent: string): string {
+  if (
+    !isAbsolute(path) ||
+    resolve(path) !== path ||
+    !inside(path, parent) ||
+    realpathSync(path) !== path ||
+    !lstatSync(path).isDirectory()
+  )
+    throw new Error('gitlab_model_sandbox_unavailable');
+  return path;
+}
+function inside(path: string, parent: string): boolean {
+  const part = relative(parent, path);
+  return (
+    !!part && part !== '..' && !part.startsWith(`..${sep}`) && !isAbsolute(part)
+  );
+}

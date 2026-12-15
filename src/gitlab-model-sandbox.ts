@@ -1,4 +1,6 @@
 import { lstatSync, realpathSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
 import {
   basename,
   dirname,
@@ -8,9 +10,34 @@ import {
   resolve,
   sep,
 } from 'node:path';
+import { promisify } from 'node:util';
 
 const sandbox = '/usr/bin/bwrap';
-const rootPrefix = '/tmp/reviewrouter-gitlab-engine-';
+const rootPattern = /^\/tmp\/reviewrouter-gitlab-engine-[A-Za-z0-9]{6}$/u;
+
+/** Verify that the runner can establish isolation before it receives a run capability. */
+export async function verifyGitLabModelSandbox(): Promise<void> {
+  const root = process.env.REVIEWROUTER_GITLAB_SANDBOX_ROOT;
+  if (!root || !rootPattern.test(root) || realpathSync(root) !== root)
+    throw new Error('gitlab_model_sandbox_unavailable');
+  const home = await mkdtemp(join(root, 'tmp', 'reviewrouter-reviewer-probe-'));
+  try {
+    const command = prepareGitLabModelSandbox({
+      binary: '/usr/bin/true',
+      args: [],
+      cwd: join(root, 'workspace'),
+      environment: { HOME: home, PATH: '/usr/bin:/bin' },
+    });
+    await promisify(execFile)(command.binary, [...command.args], {
+      cwd: command.cwd,
+      env: command.environment,
+      timeout: 10_000,
+      maxBuffer: 4096,
+    });
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+}
 
 type Command = Readonly<{
   binary: string;
@@ -29,7 +56,7 @@ export function prepareGitLabModelSandbox(input: Command): Command {
   if (root === undefined) return input;
   if (
     process.platform !== 'linux' ||
-    !root.startsWith(rootPrefix) ||
+    !rootPattern.test(root) ||
     dirname(root) !== '/tmp' ||
     resolve(root) !== root ||
     realpathSync(root) !== root

@@ -62,6 +62,10 @@ describe('GitLab managed engine IPC', () => {
           join(dir, 'codex-oauth/gitlab-account-gateway-runtime.js'),
           'exports.runGitLabAccountGatewayRuntime = async () => ({});'
         );
+        await writeFile(
+          join(dir, 'gitlab-model-sandbox.js'),
+          'exports.verifyGitLabModelSandbox = async () => {};'
+        );
         const child = fork(entry, [], {
           stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
         });
@@ -149,6 +153,25 @@ describe('GitLab managed engine IPC', () => {
       type: 'error',
       code: 'gitlab_review_runtime_input_invalid',
     });
+  });
+  it('rejects a protected start until sandbox verification succeeds', () => {
+    const previous = process.env.REVIEWROUTER_GITLAB_SANDBOX_ROOT;
+    process.env.REVIEWROUTER_GITLAB_SANDBOX_ROOT = '/tmp/invalid';
+    try {
+      const f = fixture(),
+        run = jest.fn();
+      startGitLabManagedEntry(f.port, run as never);
+      f.message({ type: 'start', payload });
+      expect(run).not.toHaveBeenCalled();
+      expect(f.send).toHaveBeenCalledWith({
+        type: 'error',
+        code: 'gitlab_model_sandbox_unavailable',
+      });
+    } finally {
+      if (previous === undefined)
+        delete process.env.REVIEWROUTER_GITLAB_SANDBOX_ROOT;
+      else process.env.REVIEWROUTER_GITLAB_SANDBOX_ROOT = previous;
+    }
   });
   it('cancels outstanding work when the trusted parent disconnects', async () => {
     const f = fixture();

@@ -1,4 +1,5 @@
 import { runGitLabAccountGatewayRuntime } from './codex-oauth/gitlab-account-gateway-runtime';
+import { verifyGitLabModelSandbox } from './gitlab-model-sandbox';
 
 type RuntimeInput = Parameters<typeof runGitLabAccountGatewayRuntime>[0];
 type StartInput = Omit<
@@ -26,6 +27,8 @@ export function startGitLabManagedEntry(
     }
   >();
   let started = false,
+    probing = false,
+    sandboxReady = false,
     sequence = 0;
   const stop = () => {
     abort.abort();
@@ -38,7 +41,39 @@ export function startGitLabManagedEntry(
   port.onDisconnect(stop);
   port.onMessage((message) => {
     if (!isRecord(message)) return;
+    if (!started && message.type === 'sandbox-probe') {
+      if (probing || sandboxReady) return;
+      probing = true;
+      void verifyGitLabModelSandbox().then(
+        () => {
+          sandboxReady = true;
+          try {
+            port.send({ type: 'sandbox-ready', version: 1 });
+          } catch {
+            /* parent disconnected */
+          }
+        },
+        () => {
+          try {
+            port.send({
+              type: 'error',
+              code: 'gitlab_model_sandbox_unavailable',
+            });
+          } catch {
+            /* parent disconnected */
+          }
+        }
+      );
+      return;
+    }
     if (!started && message.type === 'start') {
+      if (
+        process.env.REVIEWROUTER_GITLAB_SANDBOX_ROOT !== undefined &&
+        !sandboxReady
+      ) {
+        port.send({ type: 'error', code: 'gitlab_model_sandbox_unavailable' });
+        return;
+      }
       started = true;
       let payload: StartInput;
       try {

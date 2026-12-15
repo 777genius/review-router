@@ -9,7 +9,10 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
-import { prepareGitLabModelSandbox } from '../../src/gitlab-model-sandbox';
+import {
+  prepareGitLabModelSandbox,
+  verifyGitLabModelSandbox,
+} from '../../src/gitlab-model-sandbox';
 import {
   NodeReviewAgentProcessRunner,
   ReviewAgentProcessTermination,
@@ -141,6 +144,7 @@ describe('GitLab model sandbox planning', () => {
         mkdirSync(home, { recursive: true });
         writeFileSync(join(root, 'private-secret'), 'synthetic');
         process.env.REVIEWROUTER_GITLAB_SANDBOX_ROOT = root;
+        await expect(verifyGitLabModelSandbox()).resolves.toBeUndefined();
         const result = await new NodeReviewAgentProcessRunner().run({
           invocationId: 'fixture',
           fencingToken: 'fence',

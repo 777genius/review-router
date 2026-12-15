@@ -49,7 +49,13 @@ describe('GitLab managed engine IPC', () => {
         const entry = join(dir, 'entry.cjs');
         await writeFile(
           entry,
-          (await transform(source, { platform: 'node', format: 'cjs' })).code
+          (
+            await transform(source, {
+              platform: 'node',
+              format: 'cjs',
+              loader: 'ts',
+            })
+          ).code
         );
         await mkdir(join(dir, 'codex-oauth'));
         await writeFile(

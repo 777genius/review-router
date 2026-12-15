@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { execFileSync } from 'node:child_process';
 import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { CodexProvider } from '../../src/providers/codex';
@@ -19,6 +20,7 @@ if (enabled && (process.env.CI !== 'true' || process.platform !== 'linux'))
     const codexHome = join(home, '.codex');
     await mkdir(workspace);
     await mkdir(codexHome, { recursive: true });
+    execFileSync('/usr/bin/git', ['init', '--quiet', workspace]);
     const oldRoot = process.env.REVIEWROUTER_GITLAB_SANDBOX_ROOT;
     const oldTemp = process.env.TMPDIR;
     process.env.REVIEWROUTER_GITLAB_SANDBOX_ROOT = root;
@@ -33,14 +35,30 @@ if (enabled && (process.env.CI !== 'true' || process.platform !== 'linux'))
       request.resume();
       request.on('end', () => {
         requests++;
+        const text =
+          requests === 1
+            ? '{"ok":true}'
+            : JSON.stringify({
+                findings: [
+                  {
+                    file: 'fixture.ts',
+                    startLine: null,
+                    line: 1,
+                    endLine: null,
+                    severity: 'major',
+                    title: 'Synthetic finding',
+                    message: 'Synthetic review result.',
+                    suggestion: null,
+                  },
+                ],
+                revalidations: [],
+              });
         const item = {
           id: 'msg_fixture',
           type: 'message',
           status: 'completed',
           role: 'assistant',
-          content: [
-            { type: 'output_text', text: '{"ok":true}', annotations: [] },
-          ],
+          content: [{ type: 'output_text', text, annotations: [] }],
         };
         const result = {
           id: 'resp_fixture',
@@ -79,14 +97,14 @@ if (enabled && (process.env.CI !== 'true' || process.platform !== 'linux'))
             item_id: item.id,
             output_index: 0,
             content_index: 0,
-            delta: '{"ok":true}',
+            delta: text,
           },
           {
             type: 'response.output_text.done',
             item_id: item.id,
             output_index: 0,
             content_index: 0,
-            text: '{"ok":true}',
+            text,
           },
           {
             type: 'response.content_part.done',
@@ -116,6 +134,7 @@ if (enabled && (process.env.CI !== 'true' || process.platform !== 'linux'))
       const baseUrl = `http://127.0.0.1:${address.port}/v1`;
       const provider = new CodexProvider('gpt-5.5', {
         binaryPath: binary,
+        agenticContext: false,
         accountGateway: {
           baseUrl,
           configuration: [
@@ -145,7 +164,25 @@ if (enabled && (process.env.CI !== 'true' || process.platform !== 'linux'))
         { cwd: workspace, skipGitRepoCheck: true }
       );
       expect(JSON.parse(output)).toEqual({ ok: true });
-      expect(requests).toBe(1);
+      const cwd = jest.spyOn(process, 'cwd').mockReturnValue(workspace);
+      try {
+        const review = await provider.review(
+          'Review the synthetic fixture.',
+          60_000
+        );
+        expect(review.findings).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              file: 'fixture.ts',
+              line: 1,
+              severity: 'major',
+            }),
+          ])
+        );
+      } finally {
+        cwd.mockRestore();
+      }
+      expect(requests).toBe(2);
     } finally {
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));

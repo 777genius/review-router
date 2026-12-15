@@ -1,4 +1,10 @@
 import { startGitLabManagedEntry } from '../../src/gitlab-managed-entry';
+import { fork } from 'node:child_process';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { setTimeout as wait } from 'node:timers/promises';
+import { transform } from 'esbuild';
 
 function fixture() {
   let onMessage: (value: unknown) => void = () => {},
@@ -31,6 +37,55 @@ const payload = {
 };
 
 describe('GitLab managed engine IPC', () => {
+  (process.platform === 'linux' ? it : it.skip)(
+    'does not enable the Node inspector when another same-UID process signals it',
+    async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'rr-managed-signal-'));
+      try {
+        const source = await readFile(
+          resolve('src/gitlab-managed-entry.ts'),
+          'utf8'
+        );
+        const entry = join(dir, 'entry.cjs');
+        await writeFile(
+          entry,
+          (await transform(source, { platform: 'node', format: 'cjs' })).code
+        );
+        await mkdir(join(dir, 'codex-oauth'));
+        await writeFile(
+          join(dir, 'codex-oauth/gitlab-account-gateway-runtime.js'),
+          'exports.runGitLabAccountGatewayRuntime = async () => ({});'
+        );
+        const child = fork(entry, [], {
+          stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
+        });
+        let diagnostic = '';
+        child.stderr!.setEncoding('utf8');
+        child.stderr!.on('data', (chunk: string) => {
+          diagnostic += chunk;
+        });
+        try {
+          await wait(500);
+          expect(child.connected).toBe(true);
+          process.kill(child.pid!, 'SIGUSR1');
+          await wait(500);
+          expect(child.connected).toBe(true);
+          expect(diagnostic).not.toContain('Debugger listening');
+        } finally {
+          if (child.exitCode === null && child.signalCode === null) {
+            const exited = new Promise<void>((done) =>
+              child.once('exit', () => done())
+            );
+            child.kill('SIGKILL');
+            await exited;
+          }
+        }
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+    10_000
+  );
   it('relays only scoped renewal data and returns the engine result', async () => {
     const f = fixture();
     const run = jest.fn().mockImplementation(async (input) => {

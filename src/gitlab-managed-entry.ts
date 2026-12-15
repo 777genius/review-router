@@ -145,6 +145,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 if (require.main === module && process.send) {
+  // Node enables its inspector on SIGUSR1 by default. An agent process with
+  // the same UID can send that signal, so do not expose the engine debugger.
+  // This is defense in depth, not a substitute for process isolation.
+  process.on('SIGUSR1', () => {});
   startGitLabManagedEntry({
     send: (message) => {
       if (!process.connected)

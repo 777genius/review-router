@@ -431,6 +431,35 @@ describe('ReviewActionV2ControlPlaneAdapter', () => {
     expect(executeWithMetadata).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [{ authorizationId: 'another-run' }, 'scope_mismatch'],
+    [{ mutationEpoch: '2' }, 'epoch_mismatch'],
+    [{ status: ReviewRunAuthorizationResultStatus.Denied }, 'denied'],
+    [{ expiresAt: '2026-07-22T12:00:00.000Z' }, 'expiry_invalid'],
+  ] as const)('rejects invalid provider-specific renewal %p', async (changes, reason) => {
+    const result = {
+      status: ReviewRunAuthorizationResultStatus.Renewed,
+      authorizationId: authorization.authorizationId,
+      authorizationToken: 'new-scoped-token',
+      mutationEpoch: authorization.mutationEpoch,
+      expiresAt: '2026-07-22T14:00:00.000Z',
+      ...changes,
+    };
+    const adapter = ReviewActionV2ControlPlaneAdapter.fromExistingAuthorizationReceipt(
+      {} as ReviewActionV2Client,
+      authorizationResponse(),
+      async () => ({
+        serverTime: '2026-07-22T12:00:00.000Z',
+        result: result as never,
+      })
+    );
+    const original = adapter.currentAuthorization();
+    await expect(adapter.renewAuthorization(renewalInput())).rejects.toThrow(
+      `review_action_v2_authorization_renew_${reason}`
+    );
+    expect(adapter.currentAuthorization()).toEqual(original);
+  });
+
   it('recovers renewal after two HTML530 responses using the same request frame', async () => {
     const input = renewalInput();
     const fixture = reviewActionV2GoldenFixtures.review_run_renew;

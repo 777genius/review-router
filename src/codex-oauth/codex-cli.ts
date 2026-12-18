@@ -4,6 +4,10 @@ import { constants } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import {
+  forgetGitLabApprovedBinary,
+  registerGitLabApprovedBinary,
+} from '../gitlab-approved-binary';
+import {
   assertApprovedReviewAgentBinary,
   type ApprovedReviewAgent,
 } from '../control-plane/approved-review-agent';
@@ -100,9 +104,13 @@ export async function prepareCodexCliBeforeAuthRead(
         )
           throw new Error('review_agent_binary_path_invalid');
         assertApprovedReviewAgentBinary(profile, await fs.readFile(binaryPath));
+        registerGitLabApprovedBinary(binaryPath, profile.binarySha256);
         return {
           binaryPath,
-          clear: () => fs.rm(installRoot, { recursive: true, force: true }),
+          async clear() {
+            forgetGitLabApprovedBinary(binaryPath);
+            await fs.rm(installRoot, { recursive: true, force: true });
+          },
         };
       }
       throw new Error('review_agent_binary_missing');

@@ -8,11 +8,16 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { createHash } from 'node:crypto';
 import { setTimeout as wait } from 'node:timers/promises';
 import {
   prepareGitLabModelSandbox,
   verifyGitLabModelSandbox,
 } from '../../src/gitlab-model-sandbox';
+import {
+  forgetGitLabApprovedBinary,
+  registerGitLabApprovedBinary,
+} from '../../src/gitlab-approved-binary';
 import {
   NodeReviewAgentProcessRunner,
   ReviewAgentProcessTermination,
@@ -140,6 +145,26 @@ describe('GitLab model sandbox planning', () => {
         expect(() =>
           prepareGitLabModelSandbox({ ...ocr, cwd: ocrLink })
         ).toThrow();
+        const binaryDir = join(
+          temp,
+          'reviewrouter-approved-agent-abcdef',
+          'node_modules/@openai/codex/vendor/x86_64-unknown-linux-musl/bin'
+        );
+        mkdirSync(binaryDir, { recursive: true });
+        const binary = join(binaryDir, 'codex');
+        writeFileSync(binary, 'approved');
+        const fallback = { ...command, binary };
+        expect(() => prepareGitLabModelSandbox(fallback)).toThrow();
+        registerGitLabApprovedBinary(
+          binary,
+          createHash('sha256').update('approved').digest('hex')
+        );
+        expect(prepareGitLabModelSandbox(fallback).args).toEqual(
+          expect.arrayContaining(['--ro-bind', binaryDir])
+        );
+        writeFileSync(binary, 'changed');
+        expect(() => prepareGitLabModelSandbox(fallback)).toThrow();
+        forgetGitLabApprovedBinary(binary);
         expect(() =>
           prepareGitLabModelSandbox({ ...command, environment: { HOME: temp } })
         ).toThrow();

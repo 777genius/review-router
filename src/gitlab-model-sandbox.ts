@@ -11,6 +11,7 @@ import {
   sep,
 } from 'node:path';
 import { promisify } from 'node:util';
+import { isGitLabApprovedBinary } from './gitlab-approved-binary';
 
 const sandbox = '/usr/bin/bwrap';
 const rootPattern = /^\/tmp\/reviewrouter-gitlab-engine-[A-Za-z0-9]{6}$/u;
@@ -146,10 +147,20 @@ export function prepareGitLabModelSandbox(input: Command): Command {
   if (!isAbsolute(input.binary) || realpathSync(binary) !== binary)
     throw new Error('gitlab_model_sandbox_unavailable');
   if (!inside(binary, '/usr')) {
-    const binaryDir = checkedDirectory(dirname(binary), temp);
-    if (!basename(binaryDir).startsWith('reviewrouter-ocr-binary-'))
+    const binaryDir = dirname(binary);
+    const relativeBinary = relative(temp, binary);
+    const approvedCodexLayout =
+      /^reviewrouter-approved-agent-[A-Za-z0-9]{6}\/node_modules\/(?:@openai\/codex\/vendor|@openai\/codex-linux-x64\/vendor|@openai\/codex\/node_modules\/@openai\/codex-linux-x64\/vendor)\/x86_64-unknown-linux-musl\/bin\/codex$/u.test(
+        relativeBinary
+      ) && isGitLabApprovedBinary(binary);
+    if (
+      !approvedCodexLayout &&
+      !basename(checkedDirectory(binaryDir, temp)).startsWith(
+        'reviewrouter-ocr-binary-'
+      )
+    )
       throw new Error('gitlab_model_sandbox_unavailable');
-    mounts.push({ path: binaryDir, readonly: true });
+    mounts.push({ path: checkedDirectory(binaryDir, temp), readonly: true });
   }
   const dirs = new Set<string>([root, temp]);
   for (const mount of mounts) {

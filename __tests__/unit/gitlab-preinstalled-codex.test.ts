@@ -3,6 +3,7 @@ import { chmod, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { prepareCodexCliBeforeAuthRead } from '../../src/codex-oauth/codex-cli';
+import { isGitLabApprovedBinary } from '../../src/gitlab-approved-binary';
 import type { ApprovedReviewAgent } from '../../src/control-plane/approved-review-agent';
 
 const onRootLinux =
@@ -75,6 +76,23 @@ const onRootLinux =
           })
         ).rejects.toThrow('codex_oauth_codex_cli_prepare_failed:42');
       }
+    });
+
+    it('registers only the authenticated fallback binary and forgets it on cleanup', async () => {
+      await writeFile(
+        join(root, 'npm'),
+        `#!/bin/sh\n/bin/mkdir -p "$3/node_modules/@openai/codex/vendor/x86_64-unknown-linux-musl/bin"\n/bin/cp "${join(root, 'codex')}" "$3/node_modules/@openai/codex/vendor/x86_64-unknown-linux-musl/bin/codex"\n`,
+        { mode: 0o755 }
+      );
+      const prepared = await prepareCodexCliBeforeAuthRead({
+        approvedAgent: profile,
+      });
+      try {
+        expect(isGitLabApprovedBinary(prepared.binaryPath)).toBe(true);
+      } finally {
+        await prepared.clear?.();
+      }
+      expect(isGitLabApprovedBinary(prepared.binaryPath)).toBe(false);
     });
   }
 );

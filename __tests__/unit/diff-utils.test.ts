@@ -59,6 +59,22 @@ describe('Git diff paths', () => {
       ])
     ).toEqual({ diff: renamed, unavailableFiles: [] });
   });
+
+  it('uses file inventory to disambiguate unquoted paths containing b/', () => {
+    const path = 'src/name b/part.ts';
+    const patch = [
+      `diff --git a/${path} b/${path}`,
+      `--- a/${path}`,
+      `+++ b/${path}`,
+      '@@ -1 +1 @@',
+      '-old',
+      '+new',
+    ].join('\n');
+    const result = recoverDiffForFiles(`${patch}\n${plain}`, [
+      { filename: path, status: 'modified' },
+    ]);
+    expect(result).toEqual({ diff: patch, unavailableFiles: [] });
+  });
 });
 
 describe('mapAddedLines', () => {

@@ -364,7 +364,7 @@ export function filterDiffByFiles(
     const isHeader = normalizedLine.startsWith('diff --git ');
     if (isHeader) {
       pushChunkIfIncluded();
-      const paths = parseGitDiffHeader(normalizedLine);
+      const paths = parseGitDiffHeader(normalizedLine, target);
       if (!paths) {
         currentChunk.push(line);
         continue;
@@ -404,7 +404,15 @@ export function recoverDiffForFiles(
   }>
 ): RecoveredFileDiffResult {
   const filtered = filterDiffByFiles(aggregateDiff, files);
-  const includedPaths = extractDiffPaths(filtered);
+  const includedPaths = extractDiffPaths(
+    filtered,
+    new Set(
+      files.flatMap((file) => [
+        file.filename,
+        ...(file.previousFilename ? [file.previousFilename] : []),
+      ])
+    )
+  );
   const recoveredBlocks: string[] = [];
   const unavailableFiles: string[] = [];
 
@@ -440,10 +448,13 @@ export function recoverDiffForFiles(
   };
 }
 
-function extractDiffPaths(diff: string): Set<string> {
+function extractDiffPaths(
+  diff: string,
+  knownPaths?: ReadonlySet<string>
+): Set<string> {
   const paths = new Set<string>();
   for (const line of diff.split('\n')) {
-    const parsed = parseGitDiffHeader(line.replace(/\r$/, ''));
+    const parsed = parseGitDiffHeader(line.replace(/\r$/, ''), knownPaths);
     if (!parsed) continue;
     paths.add(parsed[0]);
     paths.add(parsed[1]);
@@ -500,7 +511,7 @@ export function compactDiffForPrompt(
   const maxFullFileBytes = options.maxFullFileBytes ?? 40_000;
   const maxFullFileChanges = options.maxFullFileChanges ?? 800;
   const fileByName = new Map(files.map((file) => [file.filename, file]));
-  const chunks = splitDiffIntoChunks(diff);
+  const chunks = splitDiffIntoChunks(diff, new Set(fileByName.keys()));
   const output: string[] = [];
   const summaryOnlyFiles: CompactedDiffFile[] = [];
 
@@ -541,7 +552,10 @@ export function compactDiffForPrompt(
   };
 }
 
-function splitDiffIntoChunks(diff: string): DiffChunk[] {
+function splitDiffIntoChunks(
+  diff: string,
+  knownPaths?: ReadonlySet<string>
+): DiffChunk[] {
   const lines = diff.split('\n');
   const chunks: DiffChunk[] = [];
   let current: string[] = [];
@@ -565,7 +579,7 @@ function splitDiffIntoChunks(diff: string): DiffChunk[] {
     const normalizedLine = line.replace(/\r$/, '');
     if (normalizedLine.startsWith('diff --git ')) {
       push();
-      const paths = parseGitDiffHeader(normalizedLine);
+      const paths = parseGitDiffHeader(normalizedLine, knownPaths);
       if (paths) [currentA, currentB] = paths;
     }
     current.push(line);
@@ -637,7 +651,32 @@ function shellQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
-function parseGitDiffHeader(line: string): [string, string] | null {
+function parseGitDiffHeader(
+  line: string,
+  knownPaths?: ReadonlySet<string>
+): [string, string] | null {
+  // Git leaves spaces unquoted. A path can itself contain " b/", so the
+  // separator is ambiguous unless both sides or inventory disambiguate it.
+  if (line.startsWith('diff --git a/') && !line.includes('"')) {
+    const body = line.slice('diff --git '.length);
+    const candidates: Array<[string, string]> = [];
+    for (const match of body.matchAll(/[ \t]+b\//g)) {
+      const index = match.index;
+      const a = body.slice(2, index);
+      const b = body.slice(index + match[0].length);
+      if (a && b) candidates.push([a, b]);
+    }
+    if (candidates.length > 1) {
+      const destinationMatches = knownPaths
+        ? candidates.filter(([, b]) => knownPaths.has(b))
+        : [];
+      if (destinationMatches.length === 1) return destinationMatches[0]!;
+      if (destinationMatches.length > 1) return null;
+      const samePaths = candidates.filter(([a, b]) => a === b);
+      if (samePaths.length === 1) return samePaths[0]!;
+      return null;
+    }
+  }
   const match = line.match(
     /^diff --git[ \t]+("(?:\\.|[^"\\])*"|a\/.*?)[ \t]+("(?:\\.|[^"\\])*"|b\/.*)$/
   );

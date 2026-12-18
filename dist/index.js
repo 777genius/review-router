@@ -55180,10 +55180,10 @@ ${key}:${decodeURIComponent(lowercaseQueries[key])}`;
 });
 
 // node_modules/@azure/storage-common/dist/esm/credentials/StorageSharedKeyCredential.js
-var import_node_crypto5, StorageSharedKeyCredential;
+var import_node_crypto6, StorageSharedKeyCredential;
 var init_StorageSharedKeyCredential = __esm({
   "node_modules/@azure/storage-common/dist/esm/credentials/StorageSharedKeyCredential.js"() {
-    import_node_crypto5 = require("node:crypto");
+    import_node_crypto6 = require("node:crypto");
     init_StorageSharedKeyCredentialPolicy();
     init_Credential();
     StorageSharedKeyCredential = class extends Credential {
@@ -55220,7 +55220,7 @@ var init_StorageSharedKeyCredential = __esm({
        * @param stringToSign -
        */
       computeHMACSHA256(stringToSign) {
-        return (0, import_node_crypto5.createHmac)("sha256", this.accountKey).update(stringToSign, "utf8").digest("base64");
+        return (0, import_node_crypto6.createHmac)("sha256", this.accountKey).update(stringToSign, "utf8").digest("base64");
       }
     };
   }
@@ -55659,7 +55659,7 @@ function storageSharedKeyCredentialPolicy(options) {
       getHeaderValueToSign(request3, HeaderConstants.IF_UNMODIFIED_SINCE),
       getHeaderValueToSign(request3, HeaderConstants.RANGE)
     ].join("\n") + "\n" + getCanonicalizedHeadersString(request3) + getCanonicalizedResourceString(request3);
-    const signature = (0, import_node_crypto6.createHmac)("sha256", options.accountKey).update(stringToSign, "utf8").digest("base64");
+    const signature = (0, import_node_crypto7.createHmac)("sha256", options.accountKey).update(stringToSign, "utf8").digest("base64");
     request3.headers.set(HeaderConstants.AUTHORIZATION, `SharedKey ${options.accountName}:${signature}`);
   }
   function getHeaderValueToSign(request3, headerName) {
@@ -55726,10 +55726,10 @@ ${key}:${decodeURIComponent(lowercaseQueries[key])}`;
     }
   };
 }
-var import_node_crypto6, storageSharedKeyCredentialPolicyName;
+var import_node_crypto7, storageSharedKeyCredentialPolicyName;
 var init_StorageSharedKeyCredentialPolicyV2 = __esm({
   "node_modules/@azure/storage-common/dist/esm/policies/StorageSharedKeyCredentialPolicyV2.js"() {
-    import_node_crypto6 = require("node:crypto");
+    import_node_crypto7 = require("node:crypto");
     init_constants3();
     init_utils_common();
     init_SharedKeyComparator();
@@ -55773,10 +55773,10 @@ var init_StorageRequestFailureDetailsParserPolicy = __esm({
 });
 
 // node_modules/@azure/storage-common/dist/esm/credentials/UserDelegationKeyCredential.js
-var import_node_crypto7, UserDelegationKeyCredential;
+var import_node_crypto8, UserDelegationKeyCredential;
 var init_UserDelegationKeyCredential = __esm({
   "node_modules/@azure/storage-common/dist/esm/credentials/UserDelegationKeyCredential.js"() {
-    import_node_crypto7 = require("node:crypto");
+    import_node_crypto8 = require("node:crypto");
     UserDelegationKeyCredential = class {
       /**
        * Azure Storage account name; readonly.
@@ -55806,7 +55806,7 @@ var init_UserDelegationKeyCredential = __esm({
        * @param stringToSign -
        */
       computeHMACSHA256(stringToSign) {
-        return (0, import_node_crypto7.createHmac)("sha256", this.key).update(stringToSign, "utf8").digest("base64");
+        return (0, import_node_crypto8.createHmac)("sha256", this.key).update(stringToSign, "utf8").digest("base64");
       }
     };
   }
@@ -74893,7 +74893,7 @@ async function streamToBuffer(stream4, buffer2, offset, end, encoding) {
 }
 async function readStreamToLocalFile(rs, file) {
   return new Promise((resolve7, reject) => {
-    const ws = import_node_fs2.default.createWriteStream(file);
+    const ws = import_node_fs3.default.createWriteStream(file);
     rs.on("error", (err) => {
       reject(err);
     });
@@ -74904,14 +74904,14 @@ async function readStreamToLocalFile(rs, file) {
     rs.pipe(ws);
   });
 }
-var import_node_fs2, import_node_util3, fsStat, fsCreateReadStream;
+var import_node_fs3, import_node_util3, fsStat, fsCreateReadStream;
 var init_utils3 = __esm({
   "node_modules/@azure/storage-blob/dist/esm/utils/utils.js"() {
-    import_node_fs2 = __toESM(require("node:fs"), 1);
+    import_node_fs3 = __toESM(require("node:fs"), 1);
     import_node_util3 = __toESM(require("node:util"), 1);
     init_constants4();
-    fsStat = import_node_util3.default.promisify(import_node_fs2.default.stat);
-    fsCreateReadStream = import_node_fs2.default.createReadStream;
+    fsStat = import_node_util3.default.promisify(import_node_fs3.default.stat);
+    fsCreateReadStream = import_node_fs3.default.createReadStream;
   }
 });
 
@@ -130537,16 +130537,38 @@ function redactSensitiveText(value) {
 var import_child_process4 = require("child_process");
 
 // src/gitlab-model-sandbox.ts
-var import_node_fs = require("node:fs");
+var import_node_fs2 = require("node:fs");
 var import_node_path = require("node:path");
+
+// src/gitlab-approved-binary.ts
+var import_node_crypto2 = require("node:crypto");
+var import_node_fs = require("node:fs");
+var approved = /* @__PURE__ */ new Map();
+function registerGitLabApprovedBinary(path40, digest6) {
+  approved.set(path40, digest6);
+}
+function forgetGitLabApprovedBinary(path40) {
+  approved.delete(path40);
+}
+function isGitLabApprovedBinary(path40) {
+  const digest6 = approved.get(path40);
+  if (!digest6) return false;
+  try {
+    return (0, import_node_crypto2.createHash)("sha256").update((0, import_node_fs.readFileSync)(path40)).digest("hex") === digest6;
+  } catch {
+    return false;
+  }
+}
+
+// src/gitlab-model-sandbox.ts
 var sandbox = "/usr/bin/bwrap";
 var rootPattern = /^\/tmp\/reviewrouter-gitlab-engine-[A-Za-z0-9]{6}$/u;
 function prepareGitLabModelSandbox(input) {
   const root = process.env.REVIEWROUTER_GITLAB_SANDBOX_ROOT;
   if (root === void 0) return input;
-  if (process.platform !== "linux" || !rootPattern.test(root) || (0, import_node_path.dirname)(root) !== "/tmp" || (0, import_node_path.resolve)(root) !== root || (0, import_node_fs.realpathSync)(root) !== root)
+  if (process.platform !== "linux" || !rootPattern.test(root) || (0, import_node_path.dirname)(root) !== "/tmp" || (0, import_node_path.resolve)(root) !== root || (0, import_node_fs2.realpathSync)(root) !== root)
     throw new Error("gitlab_model_sandbox_unavailable");
-  const executable = (0, import_node_fs.lstatSync)(sandbox);
+  const executable = (0, import_node_fs2.lstatSync)(sandbox);
   if (!executable.isFile() || executable.uid !== 0 || (executable.mode & 18) !== 0)
     throw new Error("gitlab_model_sandbox_unavailable");
   const workspace = (0, import_node_path.join)(root, "workspace");
@@ -130573,7 +130595,7 @@ function prepareGitLabModelSandbox(input) {
     if (!(0, import_node_path.basename)(context5).startsWith("reviewrouter-context-gateway-"))
       throw new Error("gitlab_model_sandbox_unavailable");
     const gateway = (0, import_node_path.join)(context5, "context-gateway.cjs");
-    if ((0, import_node_fs.realpathSync)(gateway) !== gateway || !(0, import_node_fs.lstatSync)(gateway).isFile())
+    if ((0, import_node_fs2.realpathSync)(gateway) !== gateway || !(0, import_node_fs2.lstatSync)(gateway).isFile())
       throw new Error("gitlab_model_sandbox_unavailable");
     mounts.push({ path: context5, readonly: false });
     readonlyFiles.push(gateway);
@@ -130585,18 +130607,24 @@ function prepareGitLabModelSandbox(input) {
     mounts.push({ path: scratch, readonly: false });
   }
   for (const file of input.readonlyFiles ?? []) {
-    if (!input.scratchDirectory || !(0, import_node_path.isAbsolute)(file) || (0, import_node_path.resolve)(file) !== file || !inside(file, input.scratchDirectory) || (0, import_node_fs.realpathSync)(file) !== file || !(0, import_node_fs.lstatSync)(file).isFile())
+    if (!input.scratchDirectory || !(0, import_node_path.isAbsolute)(file) || (0, import_node_path.resolve)(file) !== file || !inside(file, input.scratchDirectory) || (0, import_node_fs2.realpathSync)(file) !== file || !(0, import_node_fs2.lstatSync)(file).isFile())
       throw new Error("gitlab_model_sandbox_unavailable");
     readonlyFiles.push(file);
   }
   const binary2 = (0, import_node_path.resolve)(input.binary);
-  if (!(0, import_node_path.isAbsolute)(input.binary) || (0, import_node_fs.realpathSync)(binary2) !== binary2)
+  if (!(0, import_node_path.isAbsolute)(input.binary) || (0, import_node_fs2.realpathSync)(binary2) !== binary2)
     throw new Error("gitlab_model_sandbox_unavailable");
   if (!inside(binary2, "/usr")) {
-    const binaryDir = checkedDirectory((0, import_node_path.dirname)(binary2), temp);
-    if (!(0, import_node_path.basename)(binaryDir).startsWith("reviewrouter-ocr-binary-"))
+    const binaryDir = (0, import_node_path.dirname)(binary2);
+    const relativeBinary = (0, import_node_path.relative)(temp, binary2);
+    const approvedCodexLayout = /^reviewrouter-approved-agent-[A-Za-z0-9]{6}\/node_modules\/(?:@openai\/codex\/vendor|@openai\/codex-linux-x64\/vendor|@openai\/codex\/node_modules\/@openai\/codex-linux-x64\/vendor)\/x86_64-unknown-linux-musl\/bin\/codex$/u.test(
+      relativeBinary
+    ) && isGitLabApprovedBinary(binary2);
+    if (!approvedCodexLayout && !(0, import_node_path.basename)(checkedDirectory(binaryDir, temp)).startsWith(
+      "reviewrouter-ocr-binary-"
+    ))
       throw new Error("gitlab_model_sandbox_unavailable");
-    mounts.push({ path: binaryDir, readonly: true });
+    mounts.push({ path: checkedDirectory(binaryDir, temp), readonly: true });
   }
   const dirs = /* @__PURE__ */ new Set([root, temp]);
   for (const mount of mounts) {
@@ -130665,7 +130693,7 @@ function prepareGitLabModelSandbox(input) {
   };
 }
 function checkedDirectory(path40, parent) {
-  if (!(0, import_node_path.isAbsolute)(path40) || (0, import_node_path.resolve)(path40) !== path40 || !inside(path40, parent) || (0, import_node_fs.realpathSync)(path40) !== path40 || !(0, import_node_fs.lstatSync)(path40).isDirectory())
+  if (!(0, import_node_path.isAbsolute)(path40) || (0, import_node_path.resolve)(path40) !== path40 || !inside(path40, parent) || (0, import_node_fs2.realpathSync)(path40) !== path40 || !(0, import_node_fs2.lstatSync)(path40).isDirectory())
     throw new Error("gitlab_model_sandbox_unavailable");
   return path40;
 }
@@ -130756,7 +130784,7 @@ var os2 = __toESM(require("os"));
 var path4 = __toESM(require("path"));
 
 // src/control-plane/approved-review-agent.ts
-var import_node_crypto2 = require("node:crypto");
+var import_node_crypto3 = require("node:crypto");
 
 // src/control-plane/review-agent-profiles.json
 var review_agent_profiles_default = [
@@ -130908,14 +130936,14 @@ function bundledReviewAgentForTransport(transport) {
   return candidates[0];
 }
 function readApprovedReviewAgent(json3, digest6) {
-  if (Buffer.byteLength(json3) > 16384 || !/^[a-f0-9]{64}$/.test(digest6) || (0, import_node_crypto2.createHash)("sha256").update(json3).digest("hex") !== digest6)
+  if (Buffer.byteLength(json3) > 16384 || !/^[a-f0-9]{64}$/.test(digest6) || (0, import_node_crypto3.createHash)("sha256").update(json3).digest("hex") !== digest6)
     throw new Error("review_agent_profile_digest_mismatch");
   const profile = parseReviewAgentProfiles([JSON.parse(json3)])[0];
   if (!profile) throw new Error("review_agent_profile_invalid");
   return profile;
 }
 function assertApprovedReviewAgentBinary(profile, bytes2) {
-  if ((0, import_node_crypto2.createHash)("sha256").update(bytes2).digest("hex") !== profile.binarySha256)
+  if ((0, import_node_crypto3.createHash)("sha256").update(bytes2).digest("hex") !== profile.binarySha256)
     throw new Error("review_agent_binary_drift");
 }
 function assertApprovedReviewAgentVersion(profile, observedVersion) {
@@ -130984,9 +131012,13 @@ async function prepareCodexCliBeforeAuthRead(input = {}) {
         if (relative5 === ".." || relative5.startsWith(`..${path4.sep}`) || path4.isAbsolute(relative5))
           throw new Error("review_agent_binary_path_invalid");
         assertApprovedReviewAgentBinary(profile, await fs5.readFile(binaryPath));
+        registerGitLabApprovedBinary(binaryPath, profile.binarySha256);
         return {
           binaryPath,
-          clear: () => fs5.rm(installRoot2, { recursive: true, force: true })
+          async clear() {
+            forgetGitLabApprovedBinary(binaryPath);
+            await fs5.rm(installRoot2, { recursive: true, force: true });
+          }
         };
       }
       throw new Error("review_agent_binary_missing");
@@ -137474,7 +137506,7 @@ var ProviderRegistry = class {
 };
 
 // src/review-skills/review-skills.ts
-var import_node_crypto4 = require("node:crypto");
+var import_node_crypto5 = require("node:crypto");
 
 // node_modules/brace-expansion/node_modules/balanced-match/dist/esm/index.js
 var balanced = (a2, b2, str2) => {
@@ -139332,7 +139364,7 @@ minimatch.escape = escape2;
 minimatch.unescape = unescape2;
 
 // src/control-plane/generated/review-action-v2/review-skills-contract.ts
-var import_node_crypto3 = require("node:crypto");
+var import_node_crypto4 = require("node:crypto");
 var reviewSkillsCompanionContract = Object.freeze({
   method: "POST",
   path: "/api/action/v2/skills",
@@ -139502,7 +139534,7 @@ function createCapturedReviewSkills(value) {
     schemaVersion: reviewSkillsCompanionContract.schemaVersion,
     ...value
   });
-  const digest6 = `sha256:${(0, import_node_crypto3.createHash)("sha256").update(canonicalReviewSkillsJson(payload), "utf8").digest("hex")}`;
+  const digest6 = `sha256:${(0, import_node_crypto4.createHash)("sha256").update(canonicalReviewSkillsJson(payload), "utf8").digest("hex")}`;
   const result2 = Object.freeze({ ...payload, digest: digest6 });
   if (encoder.encode(canonicalReviewSkillsJson(result2)).length > reviewSkillsLimits.bundleBytes)
     fail("capture_too_large");
@@ -139537,7 +139569,7 @@ function reviewSkillsCacheIdentity(input) {
   });
 }
 function reviewSkillsDigest(value) {
-  return `sha256:${(0, import_node_crypto4.createHash)("sha256").update(canonicalReviewSkillsJson(value)).digest("hex")}`;
+  return `sha256:${(0, import_node_crypto5.createHash)("sha256").update(canonicalReviewSkillsJson(value)).digest("hex")}`;
 }
 function createMaterializedReviewSkills(captured, gitSkills) {
   const capture = parseCapturedReviewSkills(captured);
@@ -167840,7 +167872,7 @@ function renderReviewSkillsDiagnosticText(value) {
 
 // src/codex-oauth/ocr-managed-bootstrap.ts
 var import_child_process10 = require("child_process");
-var import_node_crypto8 = require("node:crypto");
+var import_node_crypto9 = require("node:crypto");
 var fs25 = __toESM(require("fs/promises"));
 var os12 = __toESM(require("os"));
 var path19 = __toESM(require("path"));
@@ -168914,7 +168946,7 @@ function acceptOcrManagedReviewResult(input) {
 
 // src/codex-oauth/ocr-managed-bootstrap.ts
 function readApprovedReviewAgentKind(json3, digest6) {
-  if (Buffer.byteLength(json3) > 16384 || !/^[a-f0-9]{64}$/.test(digest6) || (0, import_node_crypto8.createHash)("sha256").update(json3).digest("hex") !== digest6) {
+  if (Buffer.byteLength(json3) > 16384 || !/^[a-f0-9]{64}$/.test(digest6) || (0, import_node_crypto9.createHash)("sha256").update(json3).digest("hex") !== digest6) {
     throw new Error("review_agent_profile_digest_mismatch");
   }
   const row = JSON.parse(json3);
@@ -217764,7 +217796,7 @@ function observeNativeReviewSkillsSupply(delegate, collector, requestCount) {
 // src/review-orchestration/infrastructure/production-t0-review-runner.ts
 var import_os7 = require("os");
 var import_promises15 = require("node:fs/promises");
-var import_node_fs3 = require("node:fs");
+var import_node_fs4 = require("node:fs");
 
 // src/context-tools/ocr-session.ts
 var import_node_child_process2 = require("node:child_process");
@@ -217888,7 +217920,7 @@ function parseContextToolsPlan(json3) {
 
 // src/context-tools/broker.ts
 var import_node_http3 = require("node:http");
-var import_node_crypto9 = require("node:crypto");
+var import_node_crypto10 = require("node:crypto");
 
 // node_modules/zod/v4/core/core.js
 var NEVER2 = Object.freeze({
@@ -229352,7 +229384,7 @@ async function startContextToolsBroker(input) {
   }
 }
 async function serveContextTools(input) {
-  const capability = (0, import_node_crypto9.randomBytes)(32).toString("hex");
+  const capability = (0, import_node_crypto10.randomBytes)(32).toString("hex");
   const definitions = [...input.bindings.values()].map(
     (tool) => tool.definition
   );
@@ -229386,7 +229418,7 @@ async function serveContextTools(input) {
   async function handle(req, res) {
     const auth3 = req.headers.authorization ?? "";
     const expected = `Bearer ${capability}`;
-    if (closed || req.url !== "/mcp" || req.headers.host !== host || req.headers.origin !== void 0 && req.headers.origin !== `http://${host}` || auth3.length !== expected.length || !(0, import_node_crypto9.timingSafeEqual)(Buffer.from(auth3), Buffer.from(expected))) {
+    if (closed || req.url !== "/mcp" || req.headers.host !== host || req.headers.origin !== void 0 && req.headers.origin !== `http://${host}` || auth3.length !== expected.length || !(0, import_node_crypto10.timingSafeEqual)(Buffer.from(auth3), Buffer.from(expected))) {
       res.writeHead(403);
       res.end();
       return;
@@ -244102,7 +244134,7 @@ async function restoreReviewPublication(input) {
 }
 
 // src/review-orchestration/infrastructure/restored-lifecycle-invocations.ts
-var import_node_crypto10 = require("node:crypto");
+var import_node_crypto11 = require("node:crypto");
 function restoreProductionLifecycleVerification(restored, original, config2) {
   const plan = restorePersistedWorkPlan(restored, original);
   const manifest = JSON.parse(plan.assignmentManifestCanonicalJson);
@@ -244266,7 +244298,7 @@ function sameManifest(left, right) {
   return left.manifestCanonicalJson === right.manifestCanonicalJson && left.manifestKey === right.manifestKey && left.providerInvocationKey === right.providerInvocationKey && left.providerVoteIdentityHash === right.providerVoteIdentityHash;
 }
 function hash4(value) {
-  return (0, import_node_crypto10.createHash)("sha256").update(value).digest("hex");
+  return (0, import_node_crypto11.createHash)("sha256").update(value).digest("hex");
 }
 function canonicalJson15(value) {
   if (Array.isArray(value)) return `[${value.map(canonicalJson15).join(",")}]`;
@@ -248132,7 +248164,7 @@ var ProductionT0ReviewRunner = class {
           warning(REVIEW_SKILLS_RECEIPT_UNAVAILABLE);
           try {
             if (process.env.GITHUB_STEP_SUMMARY)
-              (0, import_node_fs3.appendFileSync)(
+              (0, import_node_fs4.appendFileSync)(
                 process.env.GITHUB_STEP_SUMMARY,
                 `
 ${REVIEW_SKILLS_RECEIPT_UNAVAILABLE}

@@ -127232,7 +127232,7 @@ async function uploadUsageArtifact(name, file) {
 
 // src/review-orchestration/infrastructure/production-t0-review-runner.ts
 var import_promises12 = require("node:fs/promises");
-var import_node_fs3 = require("node:fs");
+var import_node_fs4 = require("node:fs");
 
 // src/utils/redaction.ts
 function redactSensitiveText(value) {
@@ -190680,16 +190680,38 @@ var PullRequestLoader = class {
 var import_child_process3 = require("child_process");
 
 // src/gitlab-model-sandbox.ts
-var import_node_fs2 = require("node:fs");
+var import_node_fs3 = require("node:fs");
 var import_node_path2 = require("node:path");
+
+// src/gitlab-approved-binary.ts
+var import_node_crypto8 = require("node:crypto");
+var import_node_fs2 = require("node:fs");
+var approved = /* @__PURE__ */ new Map();
+function registerGitLabApprovedBinary(path19, digest6) {
+  approved.set(path19, digest6);
+}
+function forgetGitLabApprovedBinary(path19) {
+  approved.delete(path19);
+}
+function isGitLabApprovedBinary(path19) {
+  const digest6 = approved.get(path19);
+  if (!digest6) return false;
+  try {
+    return (0, import_node_crypto8.createHash)("sha256").update((0, import_node_fs2.readFileSync)(path19)).digest("hex") === digest6;
+  } catch {
+    return false;
+  }
+}
+
+// src/gitlab-model-sandbox.ts
 var sandbox = "/usr/bin/bwrap";
 var rootPattern = /^\/tmp\/reviewrouter-gitlab-engine-[A-Za-z0-9]{6}$/u;
 function prepareGitLabModelSandbox(input) {
   const root = process.env.REVIEWROUTER_GITLAB_SANDBOX_ROOT;
   if (root === void 0) return input;
-  if (process.platform !== "linux" || !rootPattern.test(root) || (0, import_node_path2.dirname)(root) !== "/tmp" || (0, import_node_path2.resolve)(root) !== root || (0, import_node_fs2.realpathSync)(root) !== root)
+  if (process.platform !== "linux" || !rootPattern.test(root) || (0, import_node_path2.dirname)(root) !== "/tmp" || (0, import_node_path2.resolve)(root) !== root || (0, import_node_fs3.realpathSync)(root) !== root)
     throw new Error("gitlab_model_sandbox_unavailable");
-  const executable = (0, import_node_fs2.lstatSync)(sandbox);
+  const executable = (0, import_node_fs3.lstatSync)(sandbox);
   if (!executable.isFile() || executable.uid !== 0 || (executable.mode & 18) !== 0)
     throw new Error("gitlab_model_sandbox_unavailable");
   const workspace = (0, import_node_path2.join)(root, "workspace");
@@ -190716,7 +190738,7 @@ function prepareGitLabModelSandbox(input) {
     if (!(0, import_node_path2.basename)(context5).startsWith("reviewrouter-context-gateway-"))
       throw new Error("gitlab_model_sandbox_unavailable");
     const gateway = (0, import_node_path2.join)(context5, "context-gateway.cjs");
-    if ((0, import_node_fs2.realpathSync)(gateway) !== gateway || !(0, import_node_fs2.lstatSync)(gateway).isFile())
+    if ((0, import_node_fs3.realpathSync)(gateway) !== gateway || !(0, import_node_fs3.lstatSync)(gateway).isFile())
       throw new Error("gitlab_model_sandbox_unavailable");
     mounts.push({ path: context5, readonly: false });
     readonlyFiles.push(gateway);
@@ -190728,18 +190750,24 @@ function prepareGitLabModelSandbox(input) {
     mounts.push({ path: scratch, readonly: false });
   }
   for (const file of input.readonlyFiles ?? []) {
-    if (!input.scratchDirectory || !(0, import_node_path2.isAbsolute)(file) || (0, import_node_path2.resolve)(file) !== file || !inside(file, input.scratchDirectory) || (0, import_node_fs2.realpathSync)(file) !== file || !(0, import_node_fs2.lstatSync)(file).isFile())
+    if (!input.scratchDirectory || !(0, import_node_path2.isAbsolute)(file) || (0, import_node_path2.resolve)(file) !== file || !inside(file, input.scratchDirectory) || (0, import_node_fs3.realpathSync)(file) !== file || !(0, import_node_fs3.lstatSync)(file).isFile())
       throw new Error("gitlab_model_sandbox_unavailable");
     readonlyFiles.push(file);
   }
   const binary2 = (0, import_node_path2.resolve)(input.binary);
-  if (!(0, import_node_path2.isAbsolute)(input.binary) || (0, import_node_fs2.realpathSync)(binary2) !== binary2)
+  if (!(0, import_node_path2.isAbsolute)(input.binary) || (0, import_node_fs3.realpathSync)(binary2) !== binary2)
     throw new Error("gitlab_model_sandbox_unavailable");
   if (!inside(binary2, "/usr")) {
-    const binaryDir = checkedDirectory((0, import_node_path2.dirname)(binary2), temp);
-    if (!(0, import_node_path2.basename)(binaryDir).startsWith("reviewrouter-ocr-binary-"))
+    const binaryDir = (0, import_node_path2.dirname)(binary2);
+    const relativeBinary = (0, import_node_path2.relative)(temp, binary2);
+    const approvedCodexLayout = /^reviewrouter-approved-agent-[A-Za-z0-9]{6}\/node_modules\/(?:@openai\/codex\/vendor|@openai\/codex-linux-x64\/vendor|@openai\/codex\/node_modules\/@openai\/codex-linux-x64\/vendor)\/x86_64-unknown-linux-musl\/bin\/codex$/u.test(
+      relativeBinary
+    ) && isGitLabApprovedBinary(binary2);
+    if (!approvedCodexLayout && !(0, import_node_path2.basename)(checkedDirectory(binaryDir, temp)).startsWith(
+      "reviewrouter-ocr-binary-"
+    ))
       throw new Error("gitlab_model_sandbox_unavailable");
-    mounts.push({ path: binaryDir, readonly: true });
+    mounts.push({ path: checkedDirectory(binaryDir, temp), readonly: true });
   }
   const dirs = /* @__PURE__ */ new Set([root, temp]);
   for (const mount of mounts) {
@@ -190808,7 +190836,7 @@ function prepareGitLabModelSandbox(input) {
   };
 }
 function checkedDirectory(path19, parent) {
-  if (!(0, import_node_path2.isAbsolute)(path19) || (0, import_node_path2.resolve)(path19) !== path19 || !inside(path19, parent) || (0, import_node_fs2.realpathSync)(path19) !== path19 || !(0, import_node_fs2.lstatSync)(path19).isDirectory())
+  if (!(0, import_node_path2.isAbsolute)(path19) || (0, import_node_path2.resolve)(path19) !== path19 || !inside(path19, parent) || (0, import_node_fs3.realpathSync)(path19) !== path19 || !(0, import_node_fs3.lstatSync)(path19).isDirectory())
     throw new Error("gitlab_model_sandbox_unavailable");
   return path19;
 }
@@ -190930,7 +190958,7 @@ var CODEX_OPENROUTER_CONFIGURATION = Object.freeze([
 
 // src/provider-usage/codex-relay.ts
 var import_node_http4 = require("node:http");
-var import_node_crypto8 = require("node:crypto");
+var import_node_crypto9 = require("node:crypto");
 var import_node_events = require("node:events");
 
 // src/control-plane/generated/review-action-v2/usage-responses-v1.ts
@@ -191068,7 +191096,7 @@ async function startCodexUsageRelay(input) {
     if (!Number.isSafeInteger(value) || value < 1 || value > 67108864)
       throw new Error("usage_relay_limits_invalid");
   }
-  const capability = (0, import_node_crypto8.randomBytes)(32).toString("base64url"), auth3 = Buffer.from(capability);
+  const capability = (0, import_node_crypto9.randomBytes)(32).toString("base64url"), auth3 = Buffer.from(capability);
   const active = /* @__PURE__ */ new Set(), flights = /* @__PURE__ */ new Set();
   let closed = false;
   const server = (0, import_node_http4.createServer)((request3, response) => {
@@ -191076,7 +191104,7 @@ async function startCodexUsageRelay(input) {
       const path19 = request3.url?.split("?")[0] ?? "";
       const prefix2 = `/${capability}`;
       const supplied = Buffer.from(path19.slice(1, 1 + capability.length));
-      if (closed || supplied.length !== auth3.length || !(0, import_node_crypto8.timingSafeEqual)(supplied, auth3) || !path19.startsWith(prefix2 + "/") || request3.method !== "POST" || request3.url?.includes("?")) {
+      if (closed || supplied.length !== auth3.length || !(0, import_node_crypto9.timingSafeEqual)(supplied, auth3) || !path19.startsWith(prefix2 + "/") || request3.method !== "POST" || request3.url?.includes("?")) {
         response.writeHead(404).end();
         return;
       }
@@ -191326,9 +191354,13 @@ async function prepareCodexCliBeforeAuthRead(input = {}) {
         if (relative4 === ".." || relative4.startsWith(`..${path6.sep}`) || path6.isAbsolute(relative4))
           throw new Error("review_agent_binary_path_invalid");
         assertApprovedReviewAgentBinary(profile, await fs10.readFile(binaryPath));
+        registerGitLabApprovedBinary(binaryPath, profile.binarySha256);
         return {
           binaryPath,
-          clear: () => fs10.rm(installRoot2, { recursive: true, force: true })
+          async clear() {
+            forgetGitLabApprovedBinary(binaryPath);
+            await fs10.rm(installRoot2, { recursive: true, force: true });
+          }
         };
       }
       throw new Error("review_agent_binary_missing");
@@ -214941,7 +214973,7 @@ async function restoreReviewPublication(input) {
 }
 
 // src/review-orchestration/infrastructure/restored-lifecycle-invocations.ts
-var import_node_crypto9 = require("node:crypto");
+var import_node_crypto10 = require("node:crypto");
 function restoreProductionLifecycleVerification(restored, original, config2) {
   const plan = restorePersistedWorkPlan(restored, original);
   const manifest = JSON.parse(plan.assignmentManifestCanonicalJson);
@@ -215105,7 +215137,7 @@ function sameManifest(left, right) {
   return left.manifestCanonicalJson === right.manifestCanonicalJson && left.manifestKey === right.manifestKey && left.providerInvocationKey === right.providerInvocationKey && left.providerVoteIdentityHash === right.providerVoteIdentityHash;
 }
 function hash3(value) {
-  return (0, import_node_crypto9.createHash)("sha256").update(value).digest("hex");
+  return (0, import_node_crypto10.createHash)("sha256").update(value).digest("hex");
 }
 function canonicalJson15(value) {
   if (Array.isArray(value)) return `[${value.map(canonicalJson15).join(",")}]`;
@@ -218045,9 +218077,9 @@ function sha25616(value) {
 }
 
 // src/codex-oauth/ocr-managed-bootstrap.ts
-var import_node_crypto10 = require("node:crypto");
+var import_node_crypto11 = require("node:crypto");
 function readApprovedReviewAgentKind(json3, digest6) {
-  if (Buffer.byteLength(json3) > 16384 || !/^[a-f0-9]{64}$/.test(digest6) || (0, import_node_crypto10.createHash)("sha256").update(json3).digest("hex") !== digest6) {
+  if (Buffer.byteLength(json3) > 16384 || !/^[a-f0-9]{64}$/.test(digest6) || (0, import_node_crypto11.createHash)("sha256").update(json3).digest("hex") !== digest6) {
     throw new Error("review_agent_profile_digest_mismatch");
   }
   const row = JSON.parse(json3);
@@ -223671,7 +223703,7 @@ var ProductionT0ReviewRunner = class {
           warning2(REVIEW_SKILLS_RECEIPT_UNAVAILABLE);
           try {
             if (process.env.GITHUB_STEP_SUMMARY)
-              (0, import_node_fs3.appendFileSync)(
+              (0, import_node_fs4.appendFileSync)(
                 process.env.GITHUB_STEP_SUMMARY,
                 `
 ${REVIEW_SKILLS_RECEIPT_UNAVAILABLE}

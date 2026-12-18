@@ -146,7 +146,10 @@ import {
   createStableReviewWorkPlan,
   type StableReviewWorkPlan,
 } from '../domain';
-import type { MergeGateConclusion } from '../../review-projection/domain';
+import {
+  REVIEW_PROJECTION_ABSOLUTE_LIMITS,
+  type MergeGateConclusion,
+} from '../../review-projection/domain';
 import {
   CodexReviewInvocationAdapter,
   CooperativeReviewLeaseSupervisor,
@@ -294,6 +297,25 @@ type ProductionRunnerInput = ExternalSourceRunnerInput &
       'scmReadToken' | 'scmReadTokenExpiresAt' | 'refreshScmReadToken'
     >
   >;
+
+/** Apply the same target ceiling before starting model work as projection does. */
+export function assertLifecycleInventoryPlanningLimit(
+  targetCount: number,
+  configuredLimit: number | undefined
+): void {
+  const limit = Math.min(
+    configuredLimit ?? REVIEW_PROJECTION_ABSOLUTE_LIMITS.maxLifecycleTargets,
+    REVIEW_PROJECTION_ABSOLUTE_LIMITS.maxLifecycleTargets
+  );
+  if (
+    !Number.isSafeInteger(targetCount) ||
+    targetCount < 0 ||
+    !Number.isSafeInteger(limit) ||
+    limit < 0 ||
+    targetCount > limit
+  )
+    throw new Error('review_action_v2_lifecycle_inventory_limit_exceeded');
+}
 
 export class ProductionT0ReviewRunner implements CodexOAuthV2ReviewRunnerPort {
   constructor(
@@ -798,6 +820,10 @@ export class ProductionT0ReviewRunner implements CodexOAuthV2ReviewRunnerPort {
         authorization.facts.headSha
       );
       signal?.throwIfAborted();
+      assertLifecycleInventoryPlanningLimit(
+        initialLifecycle.inventory.targets.length,
+        config.reviewThreadLifecycleMaxTargets
+      );
       const sharedReviewSkills = reviewSkills;
       const parentAuthorization = authorization;
       const parentRestore = preplanningRestore;

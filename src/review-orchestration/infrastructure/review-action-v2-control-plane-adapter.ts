@@ -30,6 +30,7 @@ import {
   type ReviewExecutionStartResult,
   type ReviewPublicationRequestResult,
   type ReviewRunAuthorizeResult,
+  type ReviewRunRenewResult,
 } from '../../control-plane/generated/review-action-v2/review-action-v2';
 import {
   ReviewEvidenceLookupKind,
@@ -106,6 +107,9 @@ export class ReviewActionV2ControlPlaneAdapter
   implements ReviewActionV2ControlPlanePort, ReviewContextAttestationPort
 {
   private activeAuthorization: ReviewRunAuthorization | null = null;
+  private renewalOverride?: (
+    input: Parameters<ReviewActionV2ControlPlanePort['renewAuthorization']>[0]
+  ) => Promise<{ readonly result: ReviewRunRenewResult; readonly serverTime: string }>;
 
   constructor(private readonly client: ReviewActionV2Client) {}
 
@@ -125,9 +129,26 @@ export class ReviewActionV2ControlPlaneAdapter
     if (snapshot.status !== ReviewRunAuthorizationResultStatus.Authorized) {
       throw new Error('review_action_v2_fresh_authorization_required');
     }
+    return ReviewActionV2ControlPlaneAdapter.fromExistingAuthorizationReceipt(
+      client,
+      snapshot
+    );
+  }
+
+  /** Continue a verified provider-specific admission, including a durable retry.
+   * The caller must obtain the receipt from the trusted admission endpoint. */
+  static fromExistingAuthorizationReceipt(
+    client: ReviewActionV2Client,
+    receipt: ReviewRunAuthorizeResult,
+    renewalOverride?: (
+      input: Parameters<ReviewActionV2ControlPlanePort['renewAuthorization']>[0]
+    ) => Promise<{ readonly result: ReviewRunRenewResult; readonly serverTime: string }>
+  ): ReviewActionV2ControlPlaneAdapter {
+    const snapshot = structuredClone(receipt);
     const authorization = projectReviewRunAuthorization(snapshot);
     const adapter = new ReviewActionV2ControlPlaneAdapter(client);
     adapter.activeAuthorization = authorization;
+    if (renewalOverride) adapter.renewalOverride = renewalOverride;
     return adapter;
   }
 
@@ -154,9 +175,12 @@ export class ReviewActionV2ControlPlaneAdapter
   async renewAuthorization(
     input: Parameters<ReviewActionV2ControlPlanePort['renewAuthorization']>[0]
   ): ReturnType<ReviewActionV2ControlPlanePort['renewAuthorization']> {
+    const requestStartedAt = performance.now();
     let response;
     try {
-      response = await this.client.executeWithMetadata(
+      response = this.renewalOverride
+        ? await this.renewalOverride(input)
+        : await this.client.executeWithMetadata(
         ReviewActionV2OperationId.ReviewRunRenew,
         {
           authorizationToken: input.authorization.authorizationToken,
@@ -167,7 +191,7 @@ export class ReviewActionV2ControlPlaneAdapter
           requestedTtlMs: input.requestedTtlMs,
         },
         { maxAttempts: 5, retryBaseDelayMs: 5_000 }
-      );
+          );
     } catch (error) {
       throw controlPlaneFailure(error);
     }
@@ -197,7 +221,12 @@ export class ReviewActionV2ControlPlaneAdapter
       response.serverTime,
       'renewed_server_time'
     );
-    const validForMsAtResponse = Date.parse(expiresAt) - Date.parse(serverTime);
+    // Conservatively include request, relay and retry time: serverTime is not
+    // necessarily the instant at which this process received the response.
+    const validForMsAtResponse =
+      Date.parse(expiresAt) -
+      Date.parse(serverTime) -
+      Math.ceil(performance.now() - requestStartedAt);
     if (
       !Number.isSafeInteger(validForMsAtResponse) ||
       validForMsAtResponse < 1

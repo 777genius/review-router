@@ -281,6 +281,17 @@ describe('ReviewActionV2ControlPlaneAdapter', () => {
     ).toThrow();
   });
 
+  it('continues a verified restored receipt without creating a new run', () => {
+    const execute = jest.fn();
+    const receipt = { ...authorizationResponse(), status: ReviewRunAuthorizationResultStatus.Restored };
+    const adapter = ReviewActionV2ControlPlaneAdapter.fromExistingAuthorizationReceipt(
+      { execute } as unknown as ReviewActionV2Client,
+      receipt
+    );
+    expect(adapter.currentAuthorization()).toEqual(projectReviewRunAuthorization(receipt));
+    expect(execute).not.toHaveBeenCalled();
+  });
+
   it('projects the same native workflow receipt without repeating authorize', async () => {
     const receipt = {
       status: ReviewRunAuthorizationResultStatus.Authorized,
@@ -377,7 +388,7 @@ describe('ReviewActionV2ControlPlaneAdapter', () => {
         authorizationToken: 'authorization.renewed-token',
         expiresAt: '2026-07-22T14:00:00.000Z',
       },
-      validForMsAtResponse: 7_200_000,
+      validForMsAtResponse: expect.any(Number),
     });
     expect(execute).toHaveBeenCalledWith(
       ReviewActionV2OperationId.ReviewRunRenew,
@@ -391,6 +402,62 @@ describe('ReviewActionV2ControlPlaneAdapter', () => {
       },
       { maxAttempts: 5, retryBaseDelayMs: 5_000 }
     );
+  });
+
+  it('uses the provider-specific renewal while preserving normal scope validation', async () => {
+    const executeWithMetadata = jest.fn();
+    const renew = jest.fn().mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      return {
+        serverTime: '2026-07-22T12:00:00.000Z',
+        result: {
+          status: ReviewRunAuthorizationResultStatus.Renewed,
+          authorizationId: authorization.authorizationId,
+          authorizationToken: 'new-scoped-token',
+          mutationEpoch: authorization.mutationEpoch,
+          expiresAt: '2026-07-22T14:00:00.000Z',
+        },
+      };
+    });
+    const adapter = ReviewActionV2ControlPlaneAdapter.fromExistingAuthorizationReceipt(
+      { executeWithMetadata } as unknown as ReviewActionV2Client, authorizationResponse(), renew
+    );
+    const result = await adapter.renewAuthorization(renewalInput());
+    expect(result.authorization.authorizationToken).toBe('new-scoped-token');
+    expect(result.validForMsAtResponse).toBeLessThanOrEqual(7_200_000 - 20);
+    expect(result.validForMsAtResponse).toBeGreaterThan(0);
+    expect(adapter.currentAuthorization()).toEqual(result.authorization);
+    expect(renew).toHaveBeenCalledWith(renewalInput());
+    expect(executeWithMetadata).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [{ authorizationId: 'another-run' }, 'scope_mismatch'],
+    [{ mutationEpoch: '2' }, 'epoch_mismatch'],
+    [{ status: ReviewRunAuthorizationResultStatus.Denied }, 'denied'],
+    [{ expiresAt: '2026-07-22T12:00:00.000Z' }, 'expiry_invalid'],
+  ] as const)('rejects invalid provider-specific renewal %p', async (changes, reason) => {
+    const result = {
+      status: ReviewRunAuthorizationResultStatus.Renewed,
+      authorizationId: authorization.authorizationId,
+      authorizationToken: 'new-scoped-token',
+      mutationEpoch: authorization.mutationEpoch,
+      expiresAt: '2026-07-22T14:00:00.000Z',
+      ...changes,
+    };
+    const adapter = ReviewActionV2ControlPlaneAdapter.fromExistingAuthorizationReceipt(
+      {} as ReviewActionV2Client,
+      authorizationResponse(),
+      async () => ({
+        serverTime: '2026-07-22T12:00:00.000Z',
+        result: result as never,
+      })
+    );
+    const original = adapter.currentAuthorization();
+    await expect(adapter.renewAuthorization(renewalInput())).rejects.toThrow(
+      `review_action_v2_authorization_renew_${reason}`
+    );
+    expect(adapter.currentAuthorization()).toEqual(original);
   });
 
   it('recovers renewal after two HTML530 responses using the same request frame', async () => {
@@ -437,7 +504,7 @@ describe('ReviewActionV2ControlPlaneAdapter', () => {
 
     await expect(adapter.renewAuthorization(input)).resolves.toEqual({
       authorization,
-      validForMsAtResponse: 3_600_000,
+      validForMsAtResponse: expect.any(Number),
     });
     expect(adapter.currentAuthorization()).toEqual(authorization);
     expect(fetchImpl).toHaveBeenCalledTimes(3);

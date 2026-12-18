@@ -1,7 +1,12 @@
 import { spawn } from 'child_process';
 import * as fs from 'fs/promises';
+import { constants } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import {
+  forgetGitLabApprovedBinary,
+  registerGitLabApprovedBinary,
+} from '../gitlab-approved-binary';
 import {
   assertApprovedReviewAgentBinary,
   type ApprovedReviewAgent,
@@ -27,6 +32,8 @@ export async function prepareCodexCliBeforeAuthRead(
     timeoutMs?: number;
     signal?: AbortSignal;
     approvedAgent?: ApprovedReviewAgent;
+    /** Optional immutable image binary; the captured profile still authenticates it. */
+    preinstalledBinaryPath?: string;
   } = {}
 ): Promise<PreparedCodexCli> {
   input.signal?.throwIfAborted();
@@ -44,6 +51,19 @@ export async function prepareCodexCliBeforeAuthRead(
       )
     )
       throw new Error('review_agent_package_version_invalid');
+    if (input.preinstalledBinaryPath) {
+      const binary = await readTrustedPreinstalledBinary(
+        input.preinstalledBinaryPath
+      );
+      if (binary) {
+        try {
+          assertApprovedReviewAgentBinary(profile, binary);
+          return { binaryPath: input.preinstalledBinaryPath };
+        } catch {
+          // A different approved profile may legitimately require a different version.
+        }
+      }
+    }
     const installRoot = await fs.mkdtemp(
       path.join(os.tmpdir(), 'reviewrouter-approved-agent-')
     );
@@ -84,9 +104,13 @@ export async function prepareCodexCliBeforeAuthRead(
         )
           throw new Error('review_agent_binary_path_invalid');
         assertApprovedReviewAgentBinary(profile, await fs.readFile(binaryPath));
+        registerGitLabApprovedBinary(binaryPath, profile.binarySha256);
         return {
           binaryPath,
-          clear: () => fs.rm(installRoot, { recursive: true, force: true }),
+          async clear() {
+            forgetGitLabApprovedBinary(binaryPath);
+            await fs.rm(installRoot, { recursive: true, force: true });
+          },
         };
       }
       throw new Error('review_agent_binary_missing');
@@ -150,6 +174,24 @@ export async function prepareCodexCliBeforeAuthRead(
       );
     }
     throw error;
+  }
+}
+
+async function readTrustedPreinstalledBinary(
+  binaryPath: string
+): Promise<Uint8Array | null> {
+  if (!path.isAbsolute(binaryPath)) return null;
+  try {
+    // The unprivileged reviewer must not be able to replace the executable after
+    // verification. Require a root-owned, immutable file at its canonical path.
+    if ((await fs.realpath(binaryPath)) !== binaryPath) return null;
+    const info = await fs.stat(binaryPath);
+    if (!info.isFile() || info.uid !== 0 || (info.mode & 0o022) !== 0)
+      return null;
+    await fs.access(binaryPath, constants.X_OK);
+    return await fs.readFile(binaryPath);
+  } catch {
+    return null;
   }
 }
 

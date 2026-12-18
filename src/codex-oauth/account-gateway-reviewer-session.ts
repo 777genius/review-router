@@ -88,12 +88,18 @@ export async function prepareAccountGatewayReviewerSession(input: {
   authorization: () => string;
   runtimeConfig: AdmittedRuntimeConfig;
   reviewer: ReviewReviewerPlanReviewerV1;
+  /** Legacy snapshots have one allocation and do not accept a reviewer header. */
+  legacy?: boolean;
+  preinstalledCodexBinaryPath?: string;
+  configureTransport?: (transport: AccountGatewayModelTransport) => void;
   signal: AbortSignal;
   registerCleanup: (cleanup: () => Promise<void>) => void;
   registerTransport: (transport: AccountGatewayModelTransport) => void;
 }): Promise<AccountGatewayReviewerRuntime> {
   const { reviewer, signal } = input;
-  const runtimeConfig = reviewerRuntimeConfig(input.runtimeConfig, reviewer);
+  const runtimeConfig = input.legacy
+    ? input.runtimeConfig
+    : reviewerRuntimeConfig(input.runtimeConfig, reviewer);
   const observeTransport = (diagnostic: GatewayTransportDiagnostic) =>
     core.warning(
       `Account gateway reviewer model transport: ${JSON.stringify({
@@ -109,9 +115,10 @@ export async function prepareAccountGatewayReviewerSession(input: {
     false,
     undefined,
     undefined,
-    reviewer.reviewerId
+    input.legacy ? undefined : reviewer.reviewerId
   );
   input.registerTransport(transport);
+  input.configureTransport?.(transport);
   signal.throwIfAborted();
   const bridge = await startLocalGatewayModelTransport(
     transport,
@@ -119,7 +126,7 @@ export async function prepareAccountGatewayReviewerSession(input: {
     undefined,
     gatewayLifecycleRequestEncoder(
       runtimeConfig.runtimeEnv,
-      reviewer.reviewerId
+      input.legacy ? undefined : reviewer.reviewerId
     )
   );
   let privateHome: string | undefined;
@@ -201,6 +208,9 @@ export async function prepareAccountGatewayReviewerSession(input: {
     cli = await prepareCodexCliBeforeAuthRead({
       signal,
       approvedAgent,
+      ...(input.preinstalledCodexBinaryPath
+        ? { preinstalledBinaryPath: input.preinstalledCodexBinaryPath }
+        : {}),
       logger: { info: core.info, warn: core.warning },
     });
     const version = await promisify(execFile)(cli.binaryPath, ['--version'], {

@@ -1,4 +1,5 @@
 import { spawn } from 'child_process';
+import { prepareGitLabModelSandbox } from '../../gitlab-model-sandbox';
 
 export enum ReviewAgentProcessTermination {
   Exited = 'exited',
@@ -65,9 +66,15 @@ export class NodeReviewAgentProcessRunner implements ReviewAgentProcessRunnerPor
       }
       let child;
       try {
-        child = spawn(request.binary, request.args, {
+        const command = prepareGitLabModelSandbox({
+          binary: request.binary,
+          args: request.args,
           cwd: request.cwd,
-          env: { ...request.environment },
+          environment: request.environment,
+        });
+        child = spawn(command.binary, command.args, {
+          cwd: command.cwd,
+          env: command.environment,
           detached: true,
           shell: false,
           stdio: ['pipe', 'pipe', 'pipe'],

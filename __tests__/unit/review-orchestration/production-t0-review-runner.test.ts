@@ -18,6 +18,7 @@ import {
 } from '../../../src/review-orchestration/infrastructure/github-review-state-adapter';
 import { GitReviewRevisionMaterializer } from '../../../src/review-orchestration/infrastructure/git-review-revision-materializer';
 import { PullRequestLoader } from '../../../src/github/pr-loader';
+import { createServerBackedGitLabReviewSourceFactory } from '../../../src/review-orchestration/infrastructure/gitlab-production-review-source';
 import { reviewMemoryBundle } from '../../helpers/review-memory-v2-fixture';
 import { prDescriptionContract } from '../../../src/control-plane/generated/review-action-v2/companion-contracts';
 import { prDescriptionExtensionV1 } from '../../../src/control-plane/generated/review-action-v2/pr-description-invocation-manifest-v1';
@@ -64,6 +65,7 @@ import {
 } from '../../../src/review-investigation/application/review-agent-port';
 import {
   createConfiguredProductionInvestigationAgents,
+  assertLifecycleInventoryPlanningLimit,
   ProductionT0ReviewRunner,
   LegacyFallbackBeforeInvestigationAuthorityControlPlane,
   createScmReadTokenProvider,
@@ -140,8 +142,19 @@ import {
 } from '../../../src/review-orchestration/infrastructure/production-review-investigation-composition';
 
 describe('ProductionT0ReviewRunner policy', () => {
+  it('applies the projection target ceiling before planning model work', () => {
+    expect(() => assertLifecycleInventoryPlanningLimit(10, 10)).not.toThrow();
+    expect(() => assertLifecycleInventoryPlanningLimit(11, 10)).toThrow(
+      'review_action_v2_lifecycle_inventory_limit_exceeded'
+    );
+    expect(() => assertLifecycleInventoryPlanningLimit(0, 0)).not.toThrow();
+    expect(() => assertLifecycleInventoryPlanningLimit(2001, 5000)).toThrow(
+      'review_action_v2_lifecycle_inventory_limit_exceeded'
+    );
+  });
   it.each([
     ['available', 'codex'],
+    ['available', 'gitlab'],
     ['available', 'direct'],
     ['available', 'provider-api'],
     ['description', 'codex'],
@@ -315,7 +328,7 @@ describe('ProductionT0ReviewRunner policy', () => {
           .spyOn(FreshGitHubLifecycleInventory.prototype, 'loadForPrompt')
           .mockResolvedValue({
             promptTargets: [],
-            inventory: { lifecycleStateHash: '8'.repeat(64) },
+            inventory: { lifecycleStateHash: '8'.repeat(64), targets: [] },
           } as never),
         jest
           .spyOn(CodexProvider.prototype, 'prepareInvocation')
@@ -567,9 +580,62 @@ describe('ProductionT0ReviewRunner policy', () => {
                   },
                 }
               : gatewayInput;
-        await expect(
-          new ProductionT0ReviewRunner(fetchImpl).run(runnerInput)
-        ).rejects.toBe(boundary);
+        if (engine === 'gitlab') {
+          const readMetadata = jest.fn(async () =>
+            Response.json({
+              number: 1,
+              title: pr.title,
+              body: pr.body,
+              author: pr.author,
+              draft: pr.draft,
+              labels: pr.labels,
+              baseSha,
+              mergeBaseSha: baseSha,
+              headSha,
+            })
+          );
+          const sourceFactory = createServerBackedGitLabReviewSourceFactory({
+            apiUrl: 'https://fixture.invalid',
+            fetchImpl: readMetadata as unknown as typeof fetch,
+            oidc: { getToken: async () => 'fixture-gitlab-oidc' },
+            createLifecycleInventory: () => ({
+              loadForPrompt: async () =>
+                ({
+                  promptTargets: [],
+                  revalidationTargets: [],
+                  inventory: { lifecycleStateHash: '8'.repeat(64), targets: [] },
+                }) as never,
+              loadCurrent: async () => {
+                throw new Error('unexpected-lifecycle-read');
+              },
+            }),
+          });
+          const {
+            scmReadToken: _token,
+            scmReadTokenExpiresAt: _expiry,
+            refreshScmReadToken: _refresh,
+            ...withoutGithubCapability
+          } = gatewayInput;
+          await expect(
+            new ProductionT0ReviewRunner(
+              fetchImpl,
+              undefined,
+              sourceFactory
+            ).runWithSource({
+              ...withoutGithubCapability,
+              repository: 'group/subgroup/project',
+            })
+          ).rejects.toBe(boundary);
+          expect(readMetadata).toHaveBeenCalledTimes(4);
+          expect(PullRequestLoader.prototype.load).not.toHaveBeenCalled();
+          expect(
+            GitHubReviewRevisionGuard.prototype.loadCurrentRevision
+          ).not.toHaveBeenCalled();
+        } else {
+          await expect(
+            new ProductionT0ReviewRunner(fetchImpl).run(runnerInput)
+          ).rejects.toBe(boundary);
+        }
         if (mode === 'restore') {
           const original = commands[0]!;
           restored = {
@@ -962,7 +1028,7 @@ describe('ProductionT0ReviewRunner policy', () => {
           .spyOn(FreshGitHubLifecycleInventory.prototype, 'loadForPrompt')
           .mockResolvedValue({
             promptTargets: [],
-            inventory: { lifecycleStateHash: '8'.repeat(64) },
+            inventory: { lifecycleStateHash: '8'.repeat(64), targets: [] },
           } as never),
         jest
           .spyOn(CodexProvider.prototype, 'prepareInvocation')

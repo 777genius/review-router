@@ -2,7 +2,95 @@ import {
   chooseBestAddedLineForComment,
   mapAddedLines,
   trimDiff,
+  filterDiffByFiles,
+  recoverDiffForFiles,
+  compactDiffForPrompt,
 } from '../../src/utils/diff';
+
+describe('Git diff paths', () => {
+  const quoted = [
+    String.raw`diff --git "a/\320\277\321\200\320\270\320\262\320\265\321\202.ts" "b/\320\277\321\200\320\270\320\262\320\265\321\202.ts"`,
+    '--- old',
+    '+++ new',
+    '@@ -0,0 +1 @@',
+    '+unsafeCall()',
+  ].join('\n');
+  const plain = [
+    'diff --git a/other.ts b/other.ts',
+    '@@ -0,0 +1 @@',
+    '+other()',
+  ].join('\n');
+  const files = [{ filename: 'привет.ts', status: 'added' }];
+
+  it('selects and recovers Git-quoted UTF-8 paths without dropping the patch', () => {
+    const diff = `${quoted}\n${plain}`;
+    expect(filterDiffByFiles(diff, files)).toBe(quoted);
+    expect(recoverDiffForFiles(diff, files)).toEqual({
+      diff: quoted,
+      unavailableFiles: [],
+    });
+  });
+
+  it('keeps quoted and unquoted files separate when compacting a diff', () => {
+    const result = compactDiffForPrompt(
+      `${quoted}\n${plain}`,
+      [
+        { ...files[0], additions: 1, deletions: 0, changes: 1 },
+        { filename: 'other.ts', status: 'added', additions: 1, deletions: 0, changes: 1 },
+      ],
+      { enabled: true }
+    );
+    expect(result.diff).toContain('+unsafeCall()');
+    expect(result.diff).toContain('+other()');
+    expect(result.summaryOnlyFiles).toEqual([]);
+  });
+
+  it('handles a rename where only the new path is quoted', () => {
+    const renamed = [
+      String.raw`diff --git a/old.ts "b/\320\277\321\200\320\270\320\262\320\265\321\202.ts"`,
+      'similarity index 95%',
+      '@@ -1 +1 @@',
+      '-old',
+      '+new',
+    ].join('\n');
+    expect(
+      recoverDiffForFiles(renamed, [
+        { filename: 'привет.ts', previousFilename: 'old.ts', status: 'renamed' },
+      ])
+    ).toEqual({ diff: renamed, unavailableFiles: [] });
+  });
+
+  it('uses file inventory to disambiguate unquoted paths containing b/', () => {
+    const path = 'src/name b/part.ts';
+    const patch = [
+      `diff --git a/${path} b/${path}`,
+      `--- a/${path}`,
+      `+++ b/${path}`,
+      '@@ -1 +1 @@',
+      '-old',
+      '+new',
+    ].join('\n');
+    const result = recoverDiffForFiles(`${patch}\n${plain}`, [
+      { filename: path, status: 'modified' },
+    ]);
+    expect(result).toEqual({ diff: patch, unavailableFiles: [] });
+    const renamed = [
+      'diff --git a/old b/name.ts b/new file.ts',
+      'similarity index 99%',
+      'rename from old b/name.ts',
+      'rename to new file.ts',
+    ].join('\n');
+    expect(
+      recoverDiffForFiles(renamed, [
+        {
+          filename: 'new file.ts',
+          previousFilename: 'old b/name.ts',
+          status: 'renamed',
+        },
+      ])
+    ).toEqual({ diff: renamed, unavailableFiles: [] });
+  });
+});
 
 describe('mapAddedLines', () => {
   it('maps added lines to absolute new-file line numbers', () => {

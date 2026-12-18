@@ -662,6 +662,7 @@ function parseGitDiffHeader(
     const candidates: Array<[string, string]> = [];
     for (const match of body.matchAll(/[ \t]+b\//g)) {
       const index = match.index;
+      if (index === undefined) continue;
       const a = body.slice(2, index);
       const b = body.slice(index + match[0].length);
       if (a && b) candidates.push([a, b]);

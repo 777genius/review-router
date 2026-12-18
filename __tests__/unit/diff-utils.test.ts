@@ -74,6 +74,21 @@ describe('Git diff paths', () => {
       { filename: path, status: 'modified' },
     ]);
     expect(result).toEqual({ diff: patch, unavailableFiles: [] });
+    const renamed = [
+      'diff --git a/old b/name.ts b/new file.ts',
+      'similarity index 99%',
+      'rename from old b/name.ts',
+      'rename to new file.ts',
+    ].join('\n');
+    expect(
+      recoverDiffForFiles(renamed, [
+        {
+          filename: 'new file.ts',
+          previousFilename: 'old b/name.ts',
+          status: 'renamed',
+        },
+      ])
+    ).toEqual({ diff: renamed, unavailableFiles: [] });
   });
 });
 

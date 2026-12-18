@@ -189,6 +189,19 @@ describe('GitLab review lifecycle inventory', () => {
     expect(withoutReceipt.resolvedObservations).toEqual([
       { lineageId, trustedMarker: fingerprint, confirmed: false },
     ]);
+    for (const mismatchedReceipt of [
+      { ...appliedResolutions[0]!, targetId: `rrt_${'0'.repeat(16)}` },
+      { ...appliedResolutions[0]!, threadId: '0'.repeat(40) },
+    ]) {
+      const otherDiscussion = await inventory.loadCurrent({
+        scope,
+        priorLineageHints,
+        appliedResolutions: [mismatchedReceipt],
+      });
+      expect(otherDiscussion.resolvedObservations).toEqual([
+        { lineageId, trustedMarker: fingerprint, confirmed: false },
+      ]);
+    }
   });
   it('does not switch lifecycle inventory to a different authorized run', async () => {
     const fetchImpl = jest.fn();

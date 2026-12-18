@@ -104,6 +104,7 @@ describe('GitLab admitted review input', () => {
 
   it('passes a real Git-quoted Unicode file through to the review batch', async () => {
     git('config', 'core.quotePath', 'true');
+    git('config', 'diff.noprefix', 'true');
     writeFileSync(join(workspace, 'base.txt'), 'base\n');
     git('add', '.');
     git('commit', '-qm', 'base');

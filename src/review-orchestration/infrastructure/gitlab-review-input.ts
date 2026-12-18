@@ -74,6 +74,8 @@ export async function loadGitLabReviewInput(
           '--no-ext-diff',
           '--no-textconv',
           '--no-color',
+          '--src-prefix=a/',
+          '--dst-prefix=b/',
           '--find-renames',
           input.mergeBaseSha,
           input.headSha,

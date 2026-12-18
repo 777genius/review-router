@@ -129631,7 +129631,7 @@ function filterDiffByFiles(diff, files) {
     const isHeader = normalizedLine.startsWith("diff --git ");
     if (isHeader) {
       pushChunkIfIncluded();
-      const paths = parseGitDiffHeader(normalizedLine);
+      const paths = parseGitDiffHeader(normalizedLine, target);
       if (!paths) {
         currentChunk.push(line2);
         continue;
@@ -129648,7 +129648,15 @@ function filterDiffByFiles(diff, files) {
 }
 function recoverDiffForFiles(aggregateDiff, files) {
   const filtered = filterDiffByFiles(aggregateDiff, files);
-  const includedPaths = extractDiffPaths(filtered);
+  const includedPaths = extractDiffPaths(
+    filtered,
+    new Set(
+      files.flatMap((file) => [
+        file.filename,
+        ...file.previousFilename ? [file.previousFilename] : []
+      ])
+    )
+  );
   const recoveredBlocks = [];
   const unavailableFiles = [];
   for (const file of files) {
@@ -129676,10 +129684,10 @@ function recoverDiffForFiles(aggregateDiff, files) {
     unavailableFiles
   };
 }
-function extractDiffPaths(diff) {
+function extractDiffPaths(diff, knownPaths) {
   const paths = /* @__PURE__ */ new Set();
   for (const line2 of diff.split("\n")) {
-    const parsed = parseGitDiffHeader(line2.replace(/\r$/, ""));
+    const parsed = parseGitDiffHeader(line2.replace(/\r$/, ""), knownPaths);
     if (!parsed) continue;
     paths.add(parsed[0]);
     paths.add(parsed[1]);
@@ -129693,7 +129701,7 @@ function compactDiffForPrompt(diff, files, options = {}) {
   const maxFullFileBytes = options.maxFullFileBytes ?? 4e4;
   const maxFullFileChanges = options.maxFullFileChanges ?? 800;
   const fileByName = new Map(files.map((file) => [file.filename, file]));
-  const chunks = splitDiffIntoChunks(diff);
+  const chunks = splitDiffIntoChunks(diff, new Set(fileByName.keys()));
   const output = [];
   const summaryOnlyFiles = [];
   for (const chunk of chunks) {
@@ -129729,7 +129737,7 @@ function compactDiffForPrompt(diff, files, options = {}) {
     summaryOnlyFiles
   };
 }
-function splitDiffIntoChunks(diff) {
+function splitDiffIntoChunks(diff, knownPaths) {
   const lines = diff.split("\n");
   const chunks = [];
   let current = [];
@@ -129751,7 +129759,7 @@ function splitDiffIntoChunks(diff) {
     const normalizedLine = line2.replace(/\r$/, "");
     if (normalizedLine.startsWith("diff --git ")) {
       push();
-      const paths = parseGitDiffHeader(normalizedLine);
+      const paths = parseGitDiffHeader(normalizedLine, knownPaths);
       if (paths) [currentA, currentB] = paths;
     }
     current.push(line2);
@@ -129793,7 +129801,26 @@ function formatSummaryOnlyChunk(chunk, file) {
 function shellQuote(value) {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
-function parseGitDiffHeader(line2) {
+function parseGitDiffHeader(line2, knownPaths) {
+  if (line2.startsWith("diff --git a/") && !line2.includes('"')) {
+    const body2 = line2.slice("diff --git ".length);
+    const candidates = [];
+    for (const match3 of body2.matchAll(/[ \t]+b\//g)) {
+      const index = match3.index;
+      if (index === void 0) continue;
+      const a3 = body2.slice(2, index);
+      const b3 = body2.slice(index + match3[0].length);
+      if (a3 && b3) candidates.push([a3, b3]);
+    }
+    if (candidates.length > 1) {
+      const destinationMatches = knownPaths ? candidates.filter(([, b3]) => knownPaths.has(b3)) : [];
+      if (destinationMatches.length === 1) return destinationMatches[0];
+      if (destinationMatches.length > 1) return null;
+      const samePaths = candidates.filter(([a3, b3]) => a3 === b3);
+      if (samePaths.length === 1) return samePaths[0];
+      return null;
+    }
+  }
   const match2 = line2.match(
     /^diff --git[ \t]+("(?:\\.|[^"\\])*"|a\/.*?)[ \t]+("(?:\\.|[^"\\])*"|b\/.*)$/
   );
@@ -247754,6 +247781,14 @@ function requireTimestamp4(value, field) {
 var execFileAsync9 = (0, import_util35.promisify)(import_child_process20.execFile);
 var CODEX_RETRY_POLICY_VERSION = "codex-semantic-retry.v1";
 var SCM_READ_TOKEN_EXPIRY_MARGIN_MS = 3e4;
+function assertLifecycleInventoryPlanningLimit(targetCount, configuredLimit) {
+  const limit = Math.min(
+    configuredLimit ?? REVIEW_PROJECTION_ABSOLUTE_LIMITS.maxLifecycleTargets,
+    REVIEW_PROJECTION_ABSOLUTE_LIMITS.maxLifecycleTargets
+  );
+  if (!Number.isSafeInteger(targetCount) || targetCount < 0 || !Number.isSafeInteger(limit) || limit < 0 || targetCount > limit)
+    throw new Error("review_action_v2_lifecycle_inventory_limit_exceeded");
+}
 var ProductionT0ReviewRunner = class {
   constructor(fetchImpl = fetch, progress, sourceFactory) {
     this.fetchImpl = fetchImpl;
@@ -248117,6 +248152,10 @@ ${REVIEW_SKILLS_RECEIPT_UNAVAILABLE}
         authorization.facts.headSha
       );
       signal?.throwIfAborted();
+      assertLifecycleInventoryPlanningLimit(
+        initialLifecycle.inventory.targets.length,
+        config2.reviewThreadLifecycleMaxTargets
+      );
       const sharedReviewSkills = reviewSkills;
       const parentAuthorization = authorization;
       const parentRestore = preplanningRestore;

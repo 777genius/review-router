@@ -119931,6 +119931,7 @@ __export(production_t0_review_runner_exports, {
   ProductionT0ReviewRunner: () => ProductionT0ReviewRunner,
   ReviewActionV2Client: () => ReviewActionV2Client,
   assertLegacyReviewPlanRestorable: () => assertLegacyReviewPlanRestorable,
+  assertLifecycleInventoryPlanningLimit: () => assertLifecycleInventoryPlanningLimit,
   createConfiguredProductionInvestigationAgents: () => createConfiguredProductionInvestigationAgents,
   createProductionT0ReviewRunner: () => createProductionT0ReviewRunner,
   createScmReadGitHubClient: () => createScmReadGitHubClient,
@@ -144866,7 +144867,7 @@ function filterDiffByFiles(diff, files) {
     const isHeader = normalizedLine.startsWith("diff --git ");
     if (isHeader) {
       pushChunkIfIncluded();
-      const paths = parseGitDiffHeader(normalizedLine);
+      const paths = parseGitDiffHeader(normalizedLine, target);
       if (!paths) {
         currentChunk.push(line2);
         continue;
@@ -144883,7 +144884,15 @@ function filterDiffByFiles(diff, files) {
 }
 function recoverDiffForFiles(aggregateDiff, files) {
   const filtered = filterDiffByFiles(aggregateDiff, files);
-  const includedPaths = extractDiffPaths(filtered);
+  const includedPaths = extractDiffPaths(
+    filtered,
+    new Set(
+      files.flatMap((file) => [
+        file.filename,
+        ...file.previousFilename ? [file.previousFilename] : []
+      ])
+    )
+  );
   const recoveredBlocks = [];
   const unavailableFiles = [];
   for (const file of files) {
@@ -144911,10 +144920,10 @@ function recoverDiffForFiles(aggregateDiff, files) {
     unavailableFiles
   };
 }
-function extractDiffPaths(diff) {
+function extractDiffPaths(diff, knownPaths) {
   const paths = /* @__PURE__ */ new Set();
   for (const line2 of diff.split("\n")) {
-    const parsed = parseGitDiffHeader(line2.replace(/\r$/, ""));
+    const parsed = parseGitDiffHeader(line2.replace(/\r$/, ""), knownPaths);
     if (!parsed) continue;
     paths.add(parsed[0]);
     paths.add(parsed[1]);
@@ -144928,7 +144937,7 @@ function compactDiffForPrompt(diff, files, options = {}) {
   const maxFullFileBytes = options.maxFullFileBytes ?? 4e4;
   const maxFullFileChanges = options.maxFullFileChanges ?? 800;
   const fileByName = new Map(files.map((file) => [file.filename, file]));
-  const chunks = splitDiffIntoChunks(diff);
+  const chunks = splitDiffIntoChunks(diff, new Set(fileByName.keys()));
   const output = [];
   const summaryOnlyFiles = [];
   for (const chunk of chunks) {
@@ -144964,7 +144973,7 @@ function compactDiffForPrompt(diff, files, options = {}) {
     summaryOnlyFiles
   };
 }
-function splitDiffIntoChunks(diff) {
+function splitDiffIntoChunks(diff, knownPaths) {
   const lines = diff.split("\n");
   const chunks = [];
   let current = [];
@@ -144986,7 +144995,7 @@ function splitDiffIntoChunks(diff) {
     const normalizedLine = line2.replace(/\r$/, "");
     if (normalizedLine.startsWith("diff --git ")) {
       push();
-      const paths = parseGitDiffHeader(normalizedLine);
+      const paths = parseGitDiffHeader(normalizedLine, knownPaths);
       if (paths) [currentA, currentB] = paths;
     }
     current.push(line2);
@@ -145028,7 +145037,26 @@ function formatSummaryOnlyChunk(chunk, file) {
 function shellQuote(value) {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
-function parseGitDiffHeader(line2) {
+function parseGitDiffHeader(line2, knownPaths) {
+  if (line2.startsWith("diff --git a/") && !line2.includes('"')) {
+    const body2 = line2.slice("diff --git ".length);
+    const candidates = [];
+    for (const match3 of body2.matchAll(/[ \t]+b\//g)) {
+      const index = match3.index;
+      if (index === void 0) continue;
+      const a2 = body2.slice(2, index);
+      const b2 = body2.slice(index + match3[0].length);
+      if (a2 && b2) candidates.push([a2, b2]);
+    }
+    if (candidates.length > 1) {
+      const destinationMatches = knownPaths ? candidates.filter(([, b2]) => knownPaths.has(b2)) : [];
+      if (destinationMatches.length === 1) return destinationMatches[0];
+      if (destinationMatches.length > 1) return null;
+      const samePaths = candidates.filter(([a2, b2]) => a2 === b2);
+      if (samePaths.length === 1) return samePaths[0];
+      return null;
+    }
+  }
   const match2 = line2.match(
     /^diff --git[ \t]+("(?:\\.|[^"\\])*"|a\/.*?)[ \t]+("(?:\\.|[^"\\])*"|b\/.*)$/
   );
@@ -198557,8 +198585,709 @@ function orderedFallbackCoverage(outcomes) {
   });
 }
 
-// src/review-orchestration/infrastructure/codex-review-invocation-adapter.ts
+// src/review-projection/domain/review-projection.ts
+var FindingSeverity = /* @__PURE__ */ ((FindingSeverity3) => {
+  FindingSeverity3["Critical"] = "critical";
+  FindingSeverity3["Major"] = "major";
+  FindingSeverity3["Minor"] = "minor";
+  return FindingSeverity3;
+})(FindingSeverity || {});
+var LifecycleRevalidationVerdict = /* @__PURE__ */ ((LifecycleRevalidationVerdict2) => {
+  LifecycleRevalidationVerdict2["Resolved"] = "resolved";
+  LifecycleRevalidationVerdict2["StillValid"] = "still_valid";
+  LifecycleRevalidationVerdict2["Uncertain"] = "uncertain";
+  return LifecycleRevalidationVerdict2;
+})(LifecycleRevalidationVerdict || {});
+function coverageManifestFileStatusRank(status) {
+  switch (status) {
+    case "unreviewed":
+      return 0;
+    case "skipped":
+      return 1;
+    case "metadata-only":
+      return 2;
+    case "compacted":
+      return 3;
+    case "full":
+      return 4;
+    default:
+      return 5;
+  }
+}
+
+// src/review-projection/domain/review-projection-canonicalizer.ts
+var import_crypto18 = require("crypto");
+function canonicalizeReviewProjection(envelope) {
+  return JSON.stringify(toCanonicalValue(envelope));
+}
+function hashReviewProjectionCanonicalJson(canonicalJson18) {
+  return (0, import_crypto18.createHash)("sha256").update(canonicalJson18, "utf8").digest("hex");
+}
+function hashProjectionFact(value) {
+  return (0, import_crypto18.createHash)("sha256").update(JSON.stringify(toCanonicalValue(value)), "utf8").digest("hex");
+}
+function deepFreezeProjection(value) {
+  if (value === null || typeof value !== "object" || Object.isFrozen(value)) {
+    return value;
+  }
+  for (const child of Object.values(value)) {
+    deepFreezeProjection(child);
+  }
+  return Object.freeze(value);
+}
+function toCanonicalValue(value) {
+  if (value === null || typeof value !== "object") {
+    if (typeof value === "number" && !Number.isFinite(value)) {
+      throw new Error("review projection contains a non-finite number");
+    }
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map(toCanonicalValue);
+  }
+  const canonical = {};
+  for (const key of Object.keys(value).sort()) {
+    const child = value[key];
+    if (child !== void 0) {
+      canonical[key] = toCanonicalValue(child);
+    }
+  }
+  return canonical;
+}
+
+// src/review-projection/domain/current-review-projector.ts
+var CurrentReviewProjector = class {
+  projectOccurrences(input) {
+    const occurrences = [];
+    const matchedLineages = /* @__PURE__ */ new Set();
+    for (const finding of input.selectedFindings) {
+      const hint = this.matchPriorLineage(finding, input.priorLineageHints);
+      const lineageId = hint?.lineageId ?? this.createLineageId(input.scope, finding);
+      if (hint) matchedLineages.add(hint.lineageId);
+      const target = this.findTargetForLineage(
+        lineageId,
+        input.inventory.targets
+      );
+      const suppressed = target?.disposition === "command_suppressed" /* CommandSuppressed */;
+      const state3 = suppressed ? "suppressed_by_human" /* SuppressedByHuman */ : hint ? hint.severity === finding.severity ? "reconfirmed" /* Reconfirmed */ : "changed" /* Changed */ : "new" /* New */;
+      occurrences.push({
+        lineageId,
+        sourceFindingIds: sortedUnique(finding.sourceFindingIds),
+        state: state3,
+        severity: finding.severity,
+        ...hint && hint.severity !== finding.severity ? { previousSeverity: hint.severity } : {},
+        category: finding.category,
+        normalizedFailureModeHash: finding.normalizedFailureModeHash,
+        ...finding.symbolAnchor ? { symbolAnchor: finding.symbolAnchor } : {},
+        trustedMarker: lineageId,
+        ...finding.anchorVerified !== void 0 ? { anchorVerified: finding.anchorVerified } : {},
+        title: finding.title,
+        message: finding.message,
+        ...finding.suggestion ? { suggestion: finding.suggestion } : {},
+        filePath: finding.filePath,
+        ...finding.startLine !== void 0 ? { startLine: finding.startLine } : {},
+        ...finding.line !== void 0 ? { line: finding.line } : {},
+        ...finding.endLine !== void 0 ? { endLine: finding.endLine } : {},
+        placement: summaryPlacement(lineageId, finding.filePath, "pending"),
+        providerVoteKeys: sortedUnique(finding.providerVoteKeys),
+        observationIds: sortedUnique(finding.observationIds),
+        firstSeenHeadSha: hint?.firstSeenHeadSha ?? input.scope.reviewedHeadSha,
+        sourceHeadSha: input.scope.reviewedHeadSha,
+        blocking: false
+      });
+    }
+    const decisionByTarget = new Map(
+      input.lifecycleDecisions.map((decision) => [decision.targetId, decision])
+    );
+    for (const hint of input.priorLineageHints) {
+      if (matchedLineages.has(hint.lineageId) || !hint.active) continue;
+      const target = this.findTargetForLineage(
+        hint.lineageId,
+        input.inventory.targets
+      );
+      const decision = target ? decisionByTarget.get(target.targetId) : void 0;
+      const observations = (input.inventory.resolvedObservations ?? []).filter(
+        (item) => item.lineageId === hint.lineageId && item.trustedMarker === hint.lineageId
+      );
+      const confirmedClosed = input.inventory.complete && !input.inventory.targets.some(
+        (item) => item.trustedMarker === hint.lineageId
+      ) && observations.length === 1 && observations[0].confirmed;
+      const state3 = confirmedClosed ? "resolved" /* Resolved */ : target ? this.priorOccurrenceState(target, decision?.verdict) : "carried_unverified" /* CarriedUnverified */;
+      occurrences.push({
+        lineageId: hint.lineageId,
+        sourceFindingIds: [],
+        state: state3,
+        severity: hint.severity,
+        category: hint.category,
+        normalizedFailureModeHash: hint.normalizedFailureModeHash,
+        ...hint.symbolAnchor ? { symbolAnchor: hint.symbolAnchor } : {},
+        trustedMarker: hint.lineageId,
+        title: hint.title,
+        message: hint.message,
+        filePath: target?.currentPath ?? hint.filePath,
+        ...hint.startLine !== void 0 ? { startLine: hint.startLine } : {},
+        ...target?.currentLine !== void 0 ? { line: target.currentLine } : hint.line !== void 0 ? { line: hint.line } : {},
+        ...hint.endLine !== void 0 ? { endLine: hint.endLine } : {},
+        placement: summaryPlacement(
+          hint.lineageId,
+          target?.currentPath ?? hint.filePath,
+          "historical occurrence"
+        ),
+        providerVoteKeys: [],
+        observationIds: [],
+        firstSeenHeadSha: hint.firstSeenHeadSha,
+        sourceHeadSha: input.scope.reviewedHeadSha,
+        blocking: false
+      });
+    }
+    return sortOccurrences(occurrences);
+  }
+  priorOccurrenceState(target, verdict) {
+    if (target.disposition === "command_suppressed" /* CommandSuppressed */) {
+      return "suppressed_by_human" /* SuppressedByHuman */;
+    }
+    if (target.disposition === "human_reply" /* HumanReply */) {
+      return "uncertain" /* Uncertain */;
+    }
+    if (hasValidTrustedResolutionMarker(target)) {
+      return "carried_unverified" /* CarriedUnverified */;
+    }
+    if (verdict === "resolved" /* Resolved */) {
+      return "carried_unverified" /* CarriedUnverified */;
+    }
+    if (verdict === "still_valid" /* StillValid */) {
+      return "carried_unverified" /* CarriedUnverified */;
+    }
+    return "uncertain" /* Uncertain */;
+  }
+  matchPriorLineage(finding, hints) {
+    const byMarker = finding.trustedMarker ? hints.filter(
+      (hint) => hint.trustedMarker === finding.trustedMarker && hint.normalizedFailureModeHash === finding.normalizedFailureModeHash
+    ) : [];
+    if (byMarker.length === 1) return byMarker[0];
+    if (byMarker.length > 1) return void 0;
+    const byAnchor = hints.filter(
+      (hint) => hint.category === finding.category && hint.normalizedFailureModeHash === finding.normalizedFailureModeHash && Boolean(hint.symbolAnchor) && hint.symbolAnchor === finding.symbolAnchor
+    );
+    if (byAnchor.length === 1) return byAnchor[0];
+    if (byAnchor.length > 1) return void 0;
+    const byLocation = hints.filter(
+      (hint) => hint.category === finding.category && hint.normalizedFailureModeHash === finding.normalizedFailureModeHash && normalizePath(hint.filePath) === normalizePath(finding.filePath) && hint.line !== void 0 && finding.line !== void 0 && Math.abs(hint.line - finding.line) <= 2
+    );
+    return byLocation.length === 1 ? byLocation[0] : void 0;
+  }
+  findTargetForLineage(lineageId, targets) {
+    const matches = targets.filter(
+      (target) => target.trustedMarker === lineageId
+    );
+    return matches.length === 1 ? matches[0] : void 0;
+  }
+  createLineageId(scope, finding) {
+    return `rrl_${hashProjectionFact({
+      scmRepositoryIdentityId: scope.scmRepositoryIdentityId,
+      pullRequestNumber: scope.pullRequestNumber,
+      category: finding.category,
+      normalizedFailureModeHash: finding.normalizedFailureModeHash,
+      symbolAnchor: finding.symbolAnchor ?? null,
+      firstSeenHeadSha: scope.reviewedHeadSha,
+      trustedMarker: finding.trustedMarker ?? null
+    }).slice(0, 32)}`;
+  }
+};
+function hasValidTrustedResolutionMarker(target) {
+  const marker2 = target.resolutionMarker;
+  return Boolean(
+    marker2 && marker2.trust === "trusted" /* Trusted */ && marker2.schemaVersion === "reviewrouter-lifecycle-resolution.v1" && marker2.targetId === target.targetId && marker2.fingerprint === target.trustedMarker
+  );
+}
+function summaryPlacement(lineageId, path19, reason) {
+  return {
+    lineageId,
+    kind: "summary" /* Summary */,
+    path: path19,
+    reason
+  };
+}
+function sortOccurrences(occurrences) {
+  const stateOrder = {
+    ["new" /* New */]: 0,
+    ["changed" /* Changed */]: 1,
+    ["reconfirmed" /* Reconfirmed */]: 2,
+    ["carried_unverified" /* CarriedUnverified */]: 3,
+    ["uncertain" /* Uncertain */]: 4,
+    ["resolved" /* Resolved */]: 5,
+    ["suppressed_by_human" /* SuppressedByHuman */]: 6
+  };
+  const severityOrder2 = {
+    critical: 0,
+    major: 1,
+    minor: 2
+  };
+  return [...occurrences].sort(
+    (left, right) => stateOrder[left.state] - stateOrder[right.state] || severityOrder2[left.severity] - severityOrder2[right.severity] || left.filePath.localeCompare(right.filePath) || (left.line ?? 0) - (right.line ?? 0) || left.lineageId.localeCompare(right.lineageId)
+  );
+}
+function normalizePath(path19) {
+  return path19.replace(/\\/g, "/").replace(/^\.\//, "").toLowerCase();
+}
+function sortedUnique(values) {
+  return Array.from(new Set(values)).sort(
+    (left, right) => left.localeCompare(right)
+  );
+}
+
+// src/review-projection/domain/finding-marker.ts
+var RESERVED_FINDING_MARKER_PREFIX_RE = /(?:review-router-finding:|reviewrouter:finding:v2:)/gi;
+var LEGACY_FINDING_MARKER_RE = /<!--\s*review-router-finding:([a-f0-9]{24,64})\s*-->/gi;
+var V2_FINDING_MARKER_RE = /(?<!\S)reviewrouter:finding:v2:((?:rrl_[a-f0-9]{32}|[a-f0-9]{24,64}))(?=$|[ \t\r\n])/g;
+var RESERVED_FINDING_MARKER_COMMENT_RE = /<!--(?:(?!-->)[\s\S])*(?:review-router-finding:|reviewrouter:finding:v2:)(?:(?!-->)[\s\S])*-->/gi;
+var UNCLOSED_RESERVED_FINDING_MARKER_COMMENT_RE = /<!--(?:(?!-->)[\s\S])*(?:review-router-finding:|reviewrouter:finding:v2:)[\s\S]*$/gi;
+var RESERVED_FINDING_MARKER_TOKEN_RE = /(?:review-router-finding:|reviewrouter:finding:v2:)[^\s<]*/gi;
+function parseFindingMarker(body2) {
+  if (!body2) return { kind: "absent" /* Absent */ };
+  const reservedPrefixOffsets = Array.from(
+    body2.matchAll(RESERVED_FINDING_MARKER_PREFIX_RE),
+    (match2) => match2.index
+  ).filter((offset) => offset !== void 0);
+  if (reservedPrefixOffsets.length === 0) {
+    return { kind: "absent" /* Absent */ };
+  }
+  const matches = [
+    ...collectMarkerMatches(body2, LEGACY_FINDING_MARKER_RE),
+    ...collectMarkerMatches(body2, V2_FINDING_MARKER_RE)
+  ];
+  const everyReservedPrefixIsValid = reservedPrefixOffsets.every(
+    (offset) => matches.some((match2) => offset >= match2.start && offset < match2.end)
+  );
+  if (!everyReservedPrefixIsValid) {
+    return { kind: "malformed" /* Malformed */ };
+  }
+  const fingerprints = Array.from(
+    new Set(matches.map((match2) => match2.fingerprint))
+  ).sort();
+  if (fingerprints.length === 1) {
+    return {
+      kind: "valid" /* Valid */,
+      fingerprint: fingerprints[0]
+    };
+  }
+  if (fingerprints.length > 1) {
+    return { kind: "conflict" /* Conflict */, fingerprints };
+  }
+  return { kind: "malformed" /* Malformed */ };
+}
+function stripReservedFindingMarkerSyntax(body2) {
+  return body2.replace(RESERVED_FINDING_MARKER_COMMENT_RE, "").replace(UNCLOSED_RESERVED_FINDING_MARKER_COMMENT_RE, "").replace(RESERVED_FINDING_MARKER_TOKEN_RE, "").replace(/<!--\s*-->/g, "").trim();
+}
+function findingMarkerV2(fingerprint) {
+  return `reviewrouter:finding:v2:${fingerprint}`;
+}
+function collectMarkerMatches(body2, pattern) {
+  return Array.from(body2.matchAll(pattern), (match2) => ({
+    start: match2.index ?? 0,
+    end: (match2.index ?? 0) + match2[0].length,
+    fingerprint: (match2[1] ?? "").toLowerCase()
+  }));
+}
+
+// src/review-projection/domain/review-lifecycle-observation.ts
 var import_crypto19 = require("crypto");
+var REVIEW_LIFECYCLE_THREAD_STATE_VERSION = "review_lifecycle_thread_state.v1";
+var REVIEW_LIFECYCLE_MARKER_FINGERPRINT = /^(?:rrl_[a-f0-9]{32}|[a-f0-9]{24,64})$/;
+var RFC3339_TIMESTAMP = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/;
+function isReviewLifecycleMarkerFingerprint(value) {
+  return typeof value === "string" && REVIEW_LIFECYCLE_MARKER_FINGERPRINT.test(value);
+}
+function hashReviewLifecycleThreadState(input) {
+  requireIdentifier(input.threadId, "thread_id");
+  if (input.comments.length === 0) {
+    throw new Error("review_lifecycle_thread_state_comments_missing");
+  }
+  const seenCommentIds = /* @__PURE__ */ new Set();
+  const comments = [...input.comments].sort((left, right) => compareCodeUnits2(left.id, right.id)).map((comment) => {
+    const commentId = requireIdentifier(comment.id, "comment_id");
+    if (seenCommentIds.has(commentId)) {
+      throw new Error("review_lifecycle_thread_state_comment_id_duplicate");
+    }
+    seenCommentIds.add(commentId);
+    return [
+      commentId,
+      normalizeAuthorLogin(comment.authorLogin),
+      sha2569(comment.body ?? ""),
+      normalizeReviewLifecycleTimestamp(comment.createdAt),
+      normalizeReviewLifecycleTimestamp(
+        comment.updatedAt ?? comment.createdAt
+      )
+    ];
+  });
+  const preimage = JSON.stringify([
+    REVIEW_LIFECYCLE_THREAD_STATE_VERSION,
+    input.threadId,
+    comments
+  ]);
+  return sha2569(preimage);
+}
+function requireIdentifier(value, field) {
+  if (typeof value !== "string" || value.length === 0) {
+    throw new Error(`review_lifecycle_thread_state_${field}_invalid`);
+  }
+  return value;
+}
+function normalizeAuthorLogin(value) {
+  if (value === null || value === void 0) return null;
+  if (typeof value !== "string" || value.length === 0) {
+    throw new Error("review_lifecycle_thread_state_author_login_invalid");
+  }
+  return value.toLowerCase();
+}
+function normalizeReviewLifecycleTimestamp(value) {
+  if (typeof value !== "string" || value.length === 0) {
+    throw new Error("review_lifecycle_thread_state_timestamp_invalid");
+  }
+  const match2 = RFC3339_TIMESTAMP.exec(value);
+  if (match2 === null || !hasValidTimestampFields(match2)) {
+    throw new Error("review_lifecycle_thread_state_timestamp_invalid");
+  }
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) {
+    throw new Error("review_lifecycle_thread_state_timestamp_invalid");
+  }
+  return parsed.toISOString();
+}
+function hasValidTimestampFields(match2) {
+  const year = Number(match2[1]);
+  const month = Number(match2[2]);
+  const day = Number(match2[3]);
+  const hour = Number(match2[4]);
+  const minute = Number(match2[5]);
+  const second = Number(match2[6]);
+  const offset = match2[7];
+  if (month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month) || hour > 23 || minute > 59 || second > 59) {
+    return false;
+  }
+  if (offset !== "Z") {
+    const offsetHour = Number(offset.slice(1, 3));
+    const offsetMinute = Number(offset.slice(4, 6));
+    if (offsetHour > 23 || offsetMinute > 59) return false;
+  }
+  return true;
+}
+function daysInMonth(year, month) {
+  if (month === 2) {
+    const leapYear = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+    return leapYear ? 29 : 28;
+  }
+  return [4, 6, 9, 11].includes(month) ? 30 : 31;
+}
+function sha2569(value) {
+  return (0, import_crypto19.createHash)("sha256").update(value, "utf8").digest("hex");
+}
+function compareCodeUnits2(left, right) {
+  if (left < right) return -1;
+  if (left > right) return 1;
+  return 0;
+}
+
+// src/review-projection/domain/review-projection-limits.ts
+var REVIEW_PROJECTION_ABSOLUTE_LIMITS = {
+  maxProjectionBytes: 2e6,
+  maxFindings: 1e3,
+  maxReferencesPerFinding: 100,
+  maxLineageHints: 2e3,
+  maxLifecycleTargets: 2e3,
+  maxRevisionFiles: 5e3,
+  maxDiffBytes: 2e6,
+  maxSummaryBytes: 65e3,
+  maxCheckSummaryBytes: 65e3,
+  maxInlineComments: 500,
+  maxInlineCommentsPerChunk: 50,
+  maxInlineChunks: 20,
+  maxInlineCommentBodyBytes: 65e3,
+  maxStringBytes: 65e3
+};
+var ReviewProjectionLimitError = class extends Error {
+  constructor(limitName, actual, maximum) {
+    super(
+      `review projection ${limitName} exceeded: ${actual} is greater than ${maximum}`
+    );
+    this.limitName = limitName;
+    this.actual = actual;
+    this.maximum = maximum;
+    this.name = "ReviewProjectionLimitError";
+  }
+};
+function validateReviewProjectionLimits(limits) {
+  for (const key of Object.keys(REVIEW_PROJECTION_ABSOLUTE_LIMITS)) {
+    const value = limits[key];
+    const absoluteMaximum = REVIEW_PROJECTION_ABSOLUTE_LIMITS[key];
+    if (!Number.isSafeInteger(value) || value <= 0) {
+      throw new Error(`review projection ${key} must be a positive integer`);
+    }
+    if (value > absoluteMaximum) {
+      throw new ReviewProjectionLimitError(key, value, absoluteMaximum);
+    }
+  }
+  return Object.freeze({ ...limits });
+}
+function assertWithinProjectionLimit(limitName, actual, limits) {
+  const maximum = limits[limitName];
+  if (actual > maximum) {
+    throw new ReviewProjectionLimitError(limitName, actual, maximum);
+  }
+}
+
+// src/review-projection/domain/comparison-baseline.ts
+var boundedText = external_exports.string().min(1).refine((value) => Buffer.byteLength(value) <= REVIEW_PROJECTION_ABSOLUTE_LIMITS.maxStringBytes);
+var sha = external_exports.string().regex(/^[a-f0-9]{40}$/);
+var digest3 = external_exports.string().regex(/^[a-f0-9]{64}$/);
+var line = external_exports.number().int().positive().safe();
+var hintSchema = external_exports.object({
+  lineageId: external_exports.string().regex(/^rrl_[a-f0-9]{32}$/),
+  category: boundedText,
+  normalizedFailureModeHash: digest3,
+  symbolAnchor: boundedText.optional(),
+  trustedMarker: external_exports.string().regex(/^(?:rrl_[a-f0-9]{32}|[a-f0-9]{24,64})$/).optional(),
+  severity: external_exports.nativeEnum(FindingSeverity),
+  title: boundedText,
+  message: boundedText,
+  filePath: boundedText,
+  startLine: line.optional(),
+  line: line.optional(),
+  endLine: line.optional(),
+  firstSeenHeadSha: sha,
+  lastSeenHeadSha: sha,
+  active: external_exports.boolean()
+}).strict();
+var appliedResolutionSchema = external_exports.object({
+  lineageId: external_exports.string().regex(/^rrl_[a-f0-9]{32}$/),
+  targetId: boundedText,
+  threadId: boundedText,
+  markerFingerprint: external_exports.string().regex(/^(?:rrl_[a-f0-9]{32}|[a-f0-9]{24,64})$/),
+  resolvedAt: external_exports.string().refine((value) => {
+    const date4 = new Date(value);
+    return Number.isFinite(date4.getTime()) && date4.toISOString() === value;
+  })
+}).strict();
+var baselineSchema = external_exports.object({
+  schemaVersion: external_exports.literal("comparison_baseline.v1"),
+  sourceReviewedHeadSha: sha,
+  sourceReviewRevisionHash: digest3,
+  sourceExecutionGeneration: external_exports.string().regex(/^[1-9][0-9]{0,18}$/).refine((value) => BigInt(value) <= 9223372036854775807n),
+  snapshotVersion: external_exports.number().int().positive().safe(),
+  projectionPolicyVersion: external_exports.enum([
+    "review-projection-policy.v5-t0",
+    "review-projection-policy.v6-comparison",
+    "review-projection-policy.v7-lifecycle-verification"
+  ]),
+  projectionEnvelopeVersion: external_exports.literal("review_projection.v1"),
+  priorLineageHints: external_exports.array(hintSchema).max(REVIEW_PROJECTION_ABSOLUTE_LIMITS.maxLineageHints),
+  appliedResolutions: external_exports.array(appliedResolutionSchema).max(REVIEW_PROJECTION_ABSOLUTE_LIMITS.maxLifecycleTargets)
+}).strict();
+function parseReviewComparisonBaseline(value) {
+  if (typeof value !== "string" || Buffer.byteLength(value) > REVIEW_PROJECTION_ABSOLUTE_LIMITS.maxProjectionBytes)
+    return null;
+  try {
+    const parsed = baselineSchema.safeParse(JSON.parse(value));
+    if (!parsed.success) return null;
+    const hints = parsed.data.priorLineageHints;
+    const resolutions = parsed.data.appliedResolutions;
+    if (new Set(
+      resolutions.map(
+        (item) => JSON.stringify([item.lineageId, item.threadId, item.targetId])
+      )
+    ).size !== resolutions.length)
+      return null;
+    if (resolutions.some(
+      (item) => !hints.some((hint) => hint.lineageId === item.lineageId) || item.markerFingerprint !== item.lineageId
+    ))
+      return null;
+    if (new Set(hints.map((hint) => hint.lineageId)).size !== hints.length)
+      return null;
+    if (hints.some(
+      (hint) => hint.startLine !== void 0 && hint.endLine !== void 0 && hint.startLine > hint.endLine
+    ))
+      return null;
+    return deepFreezeProjection(parsed.data);
+  } catch {
+    return null;
+  }
+}
+
+// src/review-projection/domain/review-presentation.ts
+function deriveReviewPresentation(input) {
+  const baseline = input.baseline?.sourceReviewedHeadSha !== input.reviewedHeadSha ? input.baseline : null;
+  const prior = new Map(
+    baseline?.priorLineageHints.map((hint) => [hint.lineageId, hint])
+  );
+  const occurrences = new Map(
+    input.occurrences.map((item) => [item.lineageId, item])
+  );
+  const severity = { critical: 0, major: 0, minor: 0, info: 0 };
+  const changes = { new: 0, resolved: 0, open: 0, unverified: 0 };
+  for (const item of occurrences.values()) {
+    if (item.state === "suppressed_by_human" /* SuppressedByHuman */) continue;
+    if (item.state === "resolved" /* Resolved */) {
+      if (prior.get(item.lineageId)?.active) changes.resolved++;
+      continue;
+    }
+    severity[item.severity]++;
+    changes.open++;
+    if (!prior.has(item.lineageId) && [
+      "new" /* New */,
+      "reconfirmed" /* Reconfirmed */,
+      "changed" /* Changed */
+    ].includes(item.state))
+      changes.new++;
+    if ([
+      "carried_unverified" /* CarriedUnverified */,
+      "uncertain" /* Uncertain */
+    ].includes(item.state))
+      changes.unverified++;
+  }
+  const facts = input.lifecycleVerificationFacts;
+  if (facts && new Set(facts.map((fact) => fact.targetId)).size !== facts.length)
+    throw new Error("duplicate lifecycle confirmation target");
+  const verification = facts ? { confirmedOpen: 0, fixesVerified: 0, unverified: 0 } : void 0;
+  const replacedLineages = /* @__PURE__ */ new Set();
+  const countedOpen = /* @__PURE__ */ new Set();
+  const countedFixes = /* @__PURE__ */ new Set();
+  const countedUnverified = /* @__PURE__ */ new Set();
+  for (const fact of facts ?? []) {
+    const identity = fact.lineageId ?? fact.targetId;
+    const occurrence = fact.lineageId ? occurrences.get(fact.lineageId) : void 0;
+    const current = occurrence && [
+      "new" /* New */,
+      "reconfirmed" /* Reconfirmed */,
+      "changed" /* Changed */
+    ].includes(occurrence.state);
+    if (fact.confirmationState === "unverified") {
+      if (!current && !countedUnverified.has(identity))
+        verification.unverified++;
+      countedUnverified.add(identity);
+      continue;
+    }
+    if (fact.confirmationState === "native_resolved") continue;
+    if (fact.confirmationState === "confirmed_open" && !countedOpen.has(identity))
+      verification.confirmedOpen++;
+    if (fact.confirmationState === "fix_confirmed_thread_open" && !countedFixes.has(identity))
+      verification.fixesVerified++;
+    if (fact.confirmationState === "fix_confirmed_thread_open")
+      countedFixes.add(identity);
+    if (current) {
+      if (fact.confirmationState === "confirmed_open")
+        countedOpen.add(identity);
+      continue;
+    }
+    if (occurrence && !replacedLineages.has(occurrence.lineageId) && [
+      "carried_unverified" /* CarriedUnverified */,
+      "uncertain" /* Uncertain */
+    ].includes(occurrence.state)) {
+      severity[occurrence.severity]--;
+      changes.open--;
+      changes.unverified--;
+      replacedLineages.add(occurrence.lineageId);
+    }
+    if (fact.confirmationState === "confirmed_open" && !countedOpen.has(identity)) {
+      countedOpen.add(identity);
+      if (fact.severity !== "unknown") severity[fact.severity]++;
+      changes.open++;
+    }
+  }
+  return Object.freeze({
+    variant: baseline ? "update" : "first",
+    state: input.incomplete || input.coverage.state !== "complete" /* Complete */ ? "incomplete" : "complete",
+    severity: Object.freeze(severity),
+    ...verification ? { verification: Object.freeze(verification) } : {},
+    coverage: Object.freeze({
+      reviewed: input.coverage.reviewedFiles,
+      total: input.coverage.totalFiles
+    }),
+    ...baseline ? { changes: Object.freeze(changes) } : {}
+  });
+}
+
+// src/finding-revalidation/domain/resolve-confidence-policy.ts
+var DEFAULT_RESOLVE_CONFIDENCE = Object.freeze({ critical: 0.9, major: 0.85, minor: 0.8, unknown: 0.9 });
+function resolveRevalidationConfidenceThresholds(overrides) {
+  const thresholds = { ...DEFAULT_RESOLVE_CONFIDENCE };
+  for (const severity of Object.keys(thresholds)) {
+    const value = overrides?.[severity];
+    if (typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1)
+      thresholds[severity] = value;
+  }
+  return Object.freeze(thresholds);
+}
+
+// src/review-projection/domain/lifecycle-verification.ts
+function projectLifecycleVerification(input) {
+  const { context: context5, inventory } = input;
+  const roster = new Set(context5.plannedProviderVoteKeys);
+  if (roster.size !== context5.plannedProviderVoteKeys.length || [...roster].some((key) => !key)) {
+    throw new Error("lifecycle verification roster invalid");
+  }
+  const verificationTargets = inventory.targets.filter(
+    (target) => target.disposition !== "command_suppressed" /* CommandSuppressed */
+  );
+  return verificationTargets.map((target) => {
+    const hints = input.priorLineageHints.filter(
+      (hint) => hint.active && hint.lineageId === target.trustedMarker
+    );
+    const accepted = context5.observations.filter(
+      (observation) => observation.targetId === target.targetId && roster.has(observation.providerVoteKey) && input.authoritativeObservationIds.includes(observation.observationId) && observation.reviewedHeadSha === inventory.loadedForHeadSha && observation.threadId === target.threadId && observation.fingerprint === target.trustedMarker && observation.threadStateHash === target.threadStateHash && observation.parentCommentUpdatedAt === target.parentCommentUpdatedAt
+    );
+    const byIdentity = /* @__PURE__ */ new Map();
+    for (const observation of accepted) {
+      byIdentity.set(observation.providerVoteKey, [
+        ...byIdentity.get(observation.providerVoteKey) ?? [],
+        observation
+      ]);
+    }
+    const votes = [...byIdentity.values()].filter((items) => items.length === 1).flat();
+    const veto = input.recurrenceVetoTargetIds.includes(target.targetId);
+    const safe = inventory.complete && target.disposition === "active" /* Active */;
+    const threshold = resolveRevalidationConfidenceThresholds(
+      context5.resolveConfidence
+    )[target.severity];
+    const resolved = safe && !veto && roster.size > 0 && votes.length === roster.size && votes.every(
+      (vote) => vote.verdict === "resolved" /* Resolved */ && (vote.confidence ?? 0) >= threshold
+    );
+    const open3 = safe && votes.some(
+      (vote) => vote.verdict === "still_valid" /* StillValid */
+    );
+    const semanticVerdict = resolved ? "resolved" /* Resolved */ : open3 ? "still_valid" /* StillValid */ : "uncertain" /* Uncertain */;
+    const partial2 = input.coverage.state === "partial" /* Partial */;
+    return {
+      targetId: target.targetId,
+      ...hints.length === 1 ? { lineageId: hints[0].lineageId } : {},
+      semanticVerdict,
+      confirmationState: resolved ? "fix_confirmed_thread_open" : open3 ? "confirmed_open" : "unverified",
+      severity: target.severity,
+      observationIds: [
+        ...new Set(votes.map((vote) => vote.observationId))
+      ].sort(),
+      providerVoteKeys: [
+        ...new Set(votes.map((vote) => vote.providerVoteKey))
+      ].sort(),
+      reasonCodes: [
+        .../* @__PURE__ */ new Set([
+          ...context5.targetReasonCodes?.[target.targetId] ?? [],
+          ...votes.flatMap((vote) => vote.reasonCodes),
+          ...veto ? ["current_finding_present"] : [],
+          ...!safe ? [
+            target.disposition === "human_reply" /* HumanReply */ ? "human_reply" : "verification_ineligible"
+          ] : [],
+          ...!resolved && !open3 ? [
+            votes.length ? "verification_uncertain" : "missing_or_stale_verification"
+          ] : []
+        ])
+      ].sort(),
+      mutationStatus: resolved ? partial2 ? "blocked_partial_review" : context5.mode === "report" ? "report_only" : target.viewerCanResolve ? "pending" : "not_eligible" : "not_eligible"
+    };
+  });
+}
+
+// src/review-orchestration/infrastructure/codex-review-invocation-adapter.ts
+var import_crypto21 = require("crypto");
 
 // src/control-plane/generated/review-action-v2/provider-invocation-manifest-v1.ts
 var providerInvocationManifestV1CanonicalizerDescriptor = {
@@ -199161,7 +199890,7 @@ var prDescriptionExtensionV1 = {
 };
 
 // src/review-orchestration/infrastructure/review-observation-normalizer.ts
-var import_crypto18 = require("crypto");
+var import_crypto20 = require("crypto");
 var reviewEvidencePayloadVersion = 2;
 function normalizeReviewObservation(input) {
   if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/.test(input.workSlotId)) {
@@ -199199,7 +199928,7 @@ function normalizeReviewObservation(input) {
   }
   return Object.freeze({
     payloadCanonicalJson,
-    payloadHash: sha2569(payloadCanonicalJson),
+    payloadHash: sha25610(payloadCanonicalJson),
     byteCount: Buffer.byteLength(payloadCanonicalJson, "utf8"),
     findingCount: payload.normalizedFindings.length,
     actualModel: input.result.actualModel ?? input.requestedModel,
@@ -199226,7 +199955,7 @@ function normalizeFinding(finding) {
     endLine,
     evidence,
     message,
-    normalizedFailureModeHash: sha2569(
+    normalizedFailureModeHash: sha25610(
       canonicalJson11({
         category: normalizeText(category),
         message: normalizeText(message),
@@ -199288,8 +200017,8 @@ function canonicalJson11(value) {
   }
   return JSON.stringify(value);
 }
-function sha2569(value) {
-  return (0, import_crypto18.createHash)("sha256").update(value).digest("hex");
+function sha25610(value) {
+  return (0, import_crypto20.createHash)("sha256").update(value).digest("hex");
 }
 function redactSensitiveText2(value) {
   return value.replace(
@@ -199325,7 +200054,7 @@ function buildReviewInvestigationSeedEnvelope(input) {
   if (input.canonicalInventory === void 0) {
     throw new Error("review_investigation_seed_inventory_missing");
   }
-  const paths = [...input.coverageManifest.paths].map((item) => item.path).sort(compareCodeUnits2);
+  const paths = [...input.coverageManifest.paths].map((item) => item.path).sort(compareCodeUnits3);
   if (new Set(paths).size !== paths.length) {
     throw new Error("review_investigation_seed_path_duplicate");
   }
@@ -199494,7 +200223,7 @@ function normalizeInventoryEntry(entry, oidWidth) {
     "lineCount",
     "status"
   ];
-  const actualKeys = Object.keys(entry).sort(compareCodeUnits2);
+  const actualKeys = Object.keys(entry).sort(compareCodeUnits3);
   if (actualKeys.length !== expectedKeys.length || actualKeys.some((key, index) => key !== expectedKeys[index])) {
     throw new Error("review_investigation_seed_inventory_entry_invalid");
   }
@@ -199757,10 +200486,10 @@ function canonicalInventoryPathHashes(entries) {
     if (entry.beforePath !== null) paths.add(entry.beforePath);
     if (entry.afterPath !== null) paths.add(entry.afterPath);
   }
-  return [...paths].map(sha256).sort(compareCodeUnits2);
+  return [...paths].map(sha256).sort(compareCodeUnits3);
 }
 function compareObligations(left, right) {
-  return compareCodeUnits2(left.canonicalSubject, right.canonicalSubject) || compareCodeUnits2(left.canonicalRequirement, right.canonicalRequirement);
+  return compareCodeUnits3(left.canonicalSubject, right.canonicalSubject) || compareCodeUnits3(left.canonicalRequirement, right.canonicalRequirement);
 }
 function changedContentEvidenceTargets(fact) {
   switch (fact.status) {
@@ -199846,9 +200575,9 @@ function isZeroOid(value) {
   return /^0+$/u.test(value);
 }
 function compareChangedPaths(left, right) {
-  return compareCodeUnits2(left.path, right.path) || compareCodeUnits2(left.previousPath ?? "", right.previousPath ?? "") || compareCodeUnits2(left.status, right.status);
+  return compareCodeUnits3(left.path, right.path) || compareCodeUnits3(left.previousPath ?? "", right.previousPath ?? "") || compareCodeUnits3(left.status, right.status);
 }
-function compareCodeUnits2(left, right) {
+function compareCodeUnits3(left, right) {
   if (left < right) return -1;
   if (left > right) return 1;
   return 0;
@@ -199970,7 +200699,7 @@ REVIEWROUTER_COVERAGE_MANIFEST_V3_BASE64URL:${Buffer.from(
         fingerprint: target.fingerprint,
         targetId: target.targetId
       })).sort(
-        (left, right) => compareCodeUnits3(left.targetId, right.targetId)
+        (left, right) => compareCodeUnits4(left.targetId, right.targetId)
       )
     ) : null
   });
@@ -200154,22 +200883,22 @@ var CodexReviewInvocationAdapter = class {
       manifestFacts: Object.freeze({
         taskKindSet,
         providerKind: "codex" /* Codex */,
-        providerCapabilityHash: sha25610(
+        providerCapabilityHash: sha25611(
           invocationPreimages.providerCapabilityHash
         ),
-        providerRequestEnvelopeHash: sha25610(
+        providerRequestEnvelopeHash: sha25611(
           invocationPreimages.providerRequestEnvelopeHash
         ),
-        outputSchemaHash: sha25610(invocationPreimages.outputSchemaHash),
-        filePatchManifestHash: sha25610(manifestPreimages.filePatchManifestHash),
-        contextManifestHash: sha25610(manifestPreimages.contextManifestHash),
+        outputSchemaHash: sha25611(invocationPreimages.outputSchemaHash),
+        filePatchManifestHash: sha25611(manifestPreimages.filePatchManifestHash),
+        contextManifestHash: sha25611(manifestPreimages.contextManifestHash),
         memoryBundleHash: preparedPrompt.memoryBundleHash ?? null,
-        lifecycleTargetSetHash: manifestPreimages.lifecycleTargetSetHash !== null ? sha25610(manifestPreimages.lifecycleTargetSetHash) : null,
+        lifecycleTargetSetHash: manifestPreimages.lifecycleTargetSetHash !== null ? sha25611(manifestPreimages.lifecycleTargetSetHash) : null,
         liveLifecycleStateHash: effectiveLifecycleTargets.length > 0 ? assignment.liveLifecycleStateHash : null,
-        toolPolicyHash: sha25610(invocationPreimages.toolPolicyHash),
+        toolPolicyHash: sha25611(invocationPreimages.toolPolicyHash),
         executionProfile: gatewayPlanningConfig ? investigationEligible ? "investigation_gateway_v1" : "context_gateway_v1" : this.agenticContext ? "agentic_unbounded_v1" : "prompt_only_envelope_v1",
-        baseTreeHash: invocationPreimages.baseTreeHash !== null ? sha25610(invocationPreimages.baseTreeHash) : null,
-        environmentContractHash: sha25610(
+        baseTreeHash: invocationPreimages.baseTreeHash !== null ? sha25611(invocationPreimages.baseTreeHash) : null,
+        environmentContractHash: sha25611(
           invocationPreimages.environmentContractHash
         )
       })
@@ -200380,7 +201109,7 @@ var GeneratedProviderInvocationManifestAssembler = class {
   constructor(authorization, reviewConfig, runtimeCompatibilityKey) {
     this.authorization = authorization;
     this.runtimeCompatibilityKey = runtimeCompatibilityKey;
-    this.scopeHash = sha25610(
+    this.scopeHash = sha25611(
       canonicalJson12({
         pullRequestNumber: authorization.facts.pullRequestNumber,
         repositoryConnectionId: authorization.facts.repositoryConnectionId,
@@ -200388,7 +201117,7 @@ var GeneratedProviderInvocationManifestAssembler = class {
         workspaceId: authorization.facts.workspaceId
       })
     );
-    this.reviewConfigHash = sha25610(canonicalJson12(reviewConfig));
+    this.reviewConfigHash = sha25611(canonicalJson12(reviewConfig));
   }
   scopeHash;
   reviewConfigHash;
@@ -200476,14 +201205,14 @@ function manifestIdentityComponentDigestPrefix(component, value) {
   if ((componentKind === "hash" || componentKind === "nullable_hash") && typeof value === "string" && /^[a-f0-9]{64}$/u.test(value)) {
     return digestPrefix(value);
   }
-  return digestPrefix(sha25610(canonicalJson12(value)));
+  return digestPrefix(sha25611(canonicalJson12(value)));
 }
 var DeterministicReviewOrchestrationIdentity = class {
   deterministicId(namespace, parts) {
     if (!/^[a-z0-9-]{1,80}$/.test(namespace)) {
       throw new Error("review_action_v2_identity_namespace_invalid");
     }
-    return `rr:${namespace}:${sha25610(canonicalJson12(parts)).slice(0, 40)}`;
+    return `rr:${namespace}:${sha25611(canonicalJson12(parts)).slice(0, 40)}`;
   }
 };
 var CooperativeReviewLeaseSupervisor = class {
@@ -200589,13 +201318,13 @@ function isSafeReviewActionV2Diagnostic(message) {
   }
   return false;
 }
-function sha25610(value) {
-  return (0, import_crypto19.createHash)("sha256").update(value).digest("hex");
+function sha25611(value) {
+  return (0, import_crypto21.createHash)("sha256").update(value).digest("hex");
 }
 function sha256Bytes(value) {
-  return (0, import_crypto19.createHash)("sha256").update(value).digest("hex");
+  return (0, import_crypto21.createHash)("sha256").update(value).digest("hex");
 }
-function compareCodeUnits3(left, right) {
+function compareCodeUnits4(left, right) {
   if (left < right) return -1;
   if (left > right) return 1;
   return 0;
@@ -200603,7 +201332,7 @@ function compareCodeUnits3(left, right) {
 
 // src/review-orchestration/infrastructure/context-gateway-invocation-session.ts
 var import_child_process5 = require("child_process");
-var import_crypto22 = require("crypto");
+var import_crypto24 = require("crypto");
 var import_promises7 = require("fs/promises");
 var os8 = __toESM(require("os"));
 var path11 = __toESM(require("path"));
@@ -200795,7 +201524,7 @@ function groupRenameCandidates(entries, oid) {
     groups.set(candidateOid, group);
   }
   for (const group of groups.values()) {
-    group.sort((left, right) => compareCodeUnits4(left.path, right.path));
+    group.sort((left, right) => compareCodeUnits5(left.path, right.path));
   }
   return groups;
 }
@@ -200921,12 +201650,12 @@ function requireGitOidOrZero2(value) {
   return requireGitOid(value.toLowerCase(), "canonical_inventory_object_oid");
 }
 function compareInventoryEntries(left, right) {
-  return compareCodeUnits4(
+  return compareCodeUnits5(
     `${left.afterPath ?? left.beforePath}\0${left.status}\0${left.beforePath ?? ""}`,
     `${right.afterPath ?? right.beforePath}\0${right.status}\0${right.beforePath ?? ""}`
   );
 }
-function compareCodeUnits4(left, right) {
+function compareCodeUnits5(left, right) {
   if (left < right) return -1;
   if (left > right) return 1;
   return 0;
@@ -200963,7 +201692,7 @@ function gitOptions(root, encoding) {
 }
 
 // src/context-gateway/context-gateway-v4-replay-material.ts
-var import_crypto20 = require("crypto");
+var import_crypto22 = require("crypto");
 var import_promises5 = require("fs/promises");
 var import_path4 = __toESM(require("path"));
 var MAX_ENTRIES = 2e3;
@@ -201095,7 +201824,7 @@ function decryptContextGatewayV4ReplayMaterial(input) {
     if (nonce.byteLength !== 12 || authTag.byteLength !== 16) {
       throw new Error("invalid_envelope");
     }
-    const decipher = (0, import_crypto20.createDecipheriv)(
+    const decipher = (0, import_crypto22.createDecipheriv)(
       REPLAY_ENCRYPTION_ALGORITHM,
       replayEncryptionKey(input.secret, input.sessionId),
       nonce
@@ -201119,8 +201848,8 @@ function encryptContextGatewayV4ReplayMaterial(input) {
   if (Buffer.byteLength(input.plaintextCanonicalJson, "utf8") > MAX_STATE_BYTES) {
     throw new Error("context_gateway_v4_replay_size_invalid");
   }
-  const nonce = (0, import_crypto20.randomBytes)(12);
-  const cipher = (0, import_crypto20.createCipheriv)(
+  const nonce = (0, import_crypto22.randomBytes)(12);
+  const cipher = (0, import_crypto22.createCipheriv)(
     REPLAY_ENCRYPTION_ALGORITHM,
     replayEncryptionKey(input.secret, input.sessionId),
     nonce
@@ -201140,7 +201869,7 @@ function encryptContextGatewayV4ReplayMaterial(input) {
   });
 }
 function replayEncryptionKey(secret, sessionId) {
-  return (0, import_crypto20.createHmac)("sha256", secret).update("reviewrouter.context-gateway-v4.replay-material.v1\0", "utf8").update(sessionId, "utf8").digest();
+  return (0, import_crypto22.createHmac)("sha256", secret).update("reviewrouter.context-gateway-v4.replay-material.v1\0", "utf8").update(sessionId, "utf8").digest();
 }
 function replayAssociatedData(sessionId) {
   return Buffer.from(
@@ -201216,13 +201945,13 @@ function isRecord6(value) {
 }
 async function atomicPrivateWrite(target, content) {
   await (0, import_promises5.mkdir)(import_path4.default.dirname(target), { recursive: true, mode: 448 });
-  const temporary = `${target}.${process.pid}.${(0, import_crypto20.randomBytes)(6).toString("hex")}.tmp`;
+  const temporary = `${target}.${process.pid}.${(0, import_crypto22.randomBytes)(6).toString("hex")}.tmp`;
   await (0, import_promises5.writeFile)(temporary, content, { encoding: "utf8", mode: 384 });
   await (0, import_promises5.rename)(temporary, target);
 }
 
 // src/context-gateway/context-gateway-v4-recorder.ts
-var import_crypto21 = require("crypto");
+var import_crypto23 = require("crypto");
 var import_promises6 = require("fs/promises");
 var import_path5 = __toESM(require("path"));
 var MAX_EVENTS = 2e3;
@@ -201454,7 +202183,7 @@ function sanitizeReason(value) {
 }
 async function atomicPrivateWrite2(target, content) {
   await (0, import_promises6.mkdir)(import_path5.default.dirname(target), { recursive: true, mode: 448 });
-  const temporary = `${target}.${process.pid}.${(0, import_crypto21.randomBytes)(6).toString("hex")}.tmp`;
+  const temporary = `${target}.${process.pid}.${(0, import_crypto23.randomBytes)(6).toString("hex")}.tmp`;
   await (0, import_promises6.writeFile)(temporary, content, { encoding: "utf8", mode: 384 });
   await (0, import_promises6.rename)(temporary, target);
 }
@@ -201506,7 +202235,7 @@ var ContextGatewayInvocationSessionFactory = class {
       this.gatewayBundleSnapshot(),
       this.revisionTreeOids(revision)
     ]);
-    const gatewayBinaryHash = sha25611(gatewayBundleSnapshot);
+    const gatewayBinaryHash = sha25612(gatewayBundleSnapshot);
     return this.providerConfig({
       revision,
       sessionId: "planning-session",
@@ -201533,7 +202262,7 @@ var ContextGatewayInvocationSessionFactory = class {
       this.revisionTreeOids(input.revision)
     ]);
     const { checkoutTreeOid } = revisionTreeOids;
-    const gatewayBinaryHash = sha25611(gatewayBundleSnapshot);
+    const gatewayBinaryHash = sha25612(gatewayBundleSnapshot);
     const gatewayPolicyVersion = this.policyVersion();
     const directory = await (0, import_promises7.mkdtemp)(
       path11.join(os8.tmpdir(), "reviewrouter-context-gateway-")
@@ -201551,7 +202280,7 @@ var ContextGatewayInvocationSessionFactory = class {
       await (0, import_promises7.rm)(directory, { recursive: true, force: true });
       throw error3;
     }
-    const confinementEvidenceHash = sha25611(
+    const confinementEvidenceHash = sha25612(
       (input.leaseAuthorityKind === "standard_execution" /* StandardExecution */ ? canonicalizeReviewContextConfinementEvidence : canonicalizeReviewInvestigationContextConfinementEvidence)({
         attemptId: input.invocationLease.attemptId,
         sourceLeaseId: input.invocationLease.leaseId,
@@ -201806,9 +202535,9 @@ var ContextGatewayInvocationSession = class {
       actualModel: input.actualModel,
       terminalOutcomeHash: input.terminalOutcomeHash,
       transcriptCanonicalJson,
-      transcriptHash: sha25611(transcriptCanonicalJson),
+      transcriptHash: sha25612(transcriptCanonicalJson),
       replayMaterialCanonicalJson,
-      replayMaterialHash: sha25611(replayMaterialCanonicalJson)
+      replayMaterialHash: sha25612(replayMaterialCanonicalJson)
     });
     if (attestation) this.serverTerminal = true;
     return attestation;
@@ -201896,9 +202625,9 @@ var ContextGatewayInvocationSession = class {
         actualModel: input.actualModel,
         terminalOutcomeHash: input.terminalOutcomeHash,
         transcriptCanonicalJson,
-        transcriptHash: sha25611(transcriptCanonicalJson),
+        transcriptHash: sha25612(transcriptCanonicalJson),
         replayMaterialCanonicalJson,
-        replayMaterialHash: sha25611(replayMaterialCanonicalJson)
+        replayMaterialHash: sha25612(replayMaterialCanonicalJson)
       });
       if (attestation) this.serverTerminal = true;
       return attestation;
@@ -202018,7 +202747,7 @@ async function captureV4WitnessBoundary(input) {
     eventCount: transcript.events.length,
     authenticatedChainHash: transcript.authenticatedChainHash,
     replayEntryCount: replayMaterial.entries.length,
-    replayPrefixHash: sha25611(canonicalJson4(replayMaterial.entries))
+    replayPrefixHash: sha25612(canonicalJson4(replayMaterial.entries))
   });
 }
 function verifyStrictV4ProviderInspection(input) {
@@ -202029,7 +202758,7 @@ function verifyStrictV4ProviderInspection(input) {
     );
   }
   const replayMaterial = JSON.parse(input.replayMaterialCanonicalJson);
-  if (replayMaterial.replayMaterialVersion !== 2 || replayMaterial.sessionId !== input.sessionId || !Array.isArray(replayMaterial.entries) || baseline.replayEntryCount < 1 || baseline.replayEntryCount > replayMaterial.entries.length || sha25611(
+  if (replayMaterial.replayMaterialVersion !== 2 || replayMaterial.sessionId !== input.sessionId || !Array.isArray(replayMaterial.entries) || baseline.replayEntryCount < 1 || baseline.replayEntryCount > replayMaterial.entries.length || sha25612(
     canonicalJson4(replayMaterial.entries.slice(0, baseline.replayEntryCount))
   ) !== baseline.replayPrefixHash) {
     throw new ReviewContextInspectionFailure(
@@ -202121,7 +202850,7 @@ function verifyTranscript(input) {
   let previousEventHash = input.eventChainSeedHash;
   for (let index = 0; index < transcript.dependencies.length; index += 1) {
     const entry = transcript.dependencies[index];
-    if (entry.sequence !== index + 1 || entry.previousEventHash !== previousEventHash || entry.operationKey !== sha25611(canonicalJson4(entry.operation))) {
+    if (entry.sequence !== index + 1 || entry.previousEventHash !== previousEventHash || entry.operationKey !== sha25612(canonicalJson4(entry.operation))) {
       throw new Error("context_gateway_transcript_chain_invalid");
     }
     const eventHash = keyedSha2562(
@@ -202160,7 +202889,7 @@ function verifyTranscript(input) {
     throw new Error("context_gateway_replay_material_count_invalid");
   }
   for (const entry of input.replayMaterial.entries) {
-    const replayHandleHash = sha25611(entry.replayHandle);
+    const replayHandleHash = sha25612(entry.replayHandle);
     const expected = replayableSearches.get(replayHandleHash);
     if (!expected || expected.operationKey !== entry.operationKey || replayHandleHash !== expected.replayHandleHash || expected.queryDigest !== keyedSha2562(
       input.secret,
@@ -202220,7 +202949,7 @@ function createV4WireSealPayload(transcript) {
   });
 }
 function keyedSha2562(secret, value) {
-  return (0, import_crypto22.createHmac)("sha256", secret).update(value).digest("hex");
+  return (0, import_crypto24.createHmac)("sha256", secret).update(value).digest("hex");
 }
 function requireProviderKind(value) {
   switch (value) {
@@ -202256,20 +202985,20 @@ function requireContextGatewayMaxOperations(value) {
   }
   return value;
 }
-function sha25611(value) {
-  return (0, import_crypto22.createHash)("sha256").update(value).digest("hex");
+function sha25612(value) {
+  return (0, import_crypto24.createHash)("sha256").update(value).digest("hex");
 }
 
 // src/review-orchestration/infrastructure/context-attestation-replay-runner.ts
 var import_child_process8 = require("child_process");
-var import_crypto24 = require("crypto");
+var import_crypto26 = require("crypto");
 var import_promises11 = require("fs/promises");
 var os9 = __toESM(require("os"));
 var path15 = __toESM(require("path"));
 var import_util27 = require("util");
 
 // src/context-gateway/context-gateway-recorder.ts
-var import_crypto23 = require("crypto");
+var import_crypto25 = require("crypto");
 var import_promises8 = require("fs/promises");
 var path12 = __toESM(require("path"));
 var MAX_RECORDER_STATE_BYTES = 2 * 1024 * 1024;
@@ -202516,7 +203245,7 @@ function parseCanonicalState(raw, kind) {
 }
 async function atomicPrivateWrite3(target, content) {
   await (0, import_promises8.mkdir)(path12.dirname(target), { recursive: true, mode: 448 });
-  const temporary = `${target}.${process.pid}.${(0, import_crypto23.randomBytes)(6).toString("hex")}.tmp`;
+  const temporary = `${target}.${process.pid}.${(0, import_crypto25.randomBytes)(6).toString("hex")}.tmp`;
   await (0, import_promises8.writeFile)(temporary, content, { encoding: "utf8", mode: 384 });
   await (0, import_promises8.rename)(temporary, target);
 }
@@ -203970,7 +204699,7 @@ var ContextAttestationReplayRunner = class {
     const directory = await (0, import_promises11.mkdtemp)(
       path15.join(os9.tmpdir(), "reviewrouter-context-replay-")
     );
-    const secret = (0, import_crypto24.randomBytes)(32);
+    const secret = (0, import_crypto26.randomBytes)(32);
     try {
       const eventChainSeedHash = sha2562(
         canonicalizeReviewContextReplayChainSeed({
@@ -204052,7 +204781,7 @@ var ContextAttestationReplayRunner = class {
     const directory = await (0, import_promises11.mkdtemp)(
       path15.join(os9.tmpdir(), "reviewrouter-context-replay-v4-")
     );
-    const secret = (0, import_crypto24.randomBytes)(32);
+    const secret = (0, import_crypto26.randomBytes)(32);
     try {
       const eventChainSeedHash = sha2562(
         canonicalizeReviewContextReplayChainSeed({
@@ -204517,7 +205246,7 @@ function requireDigestArray2(value, field, maximum) {
     throw new Error(`context_replay_${field}_invalid`);
   }
   const result2 = value.map((entry) => requireSha256(entry, field));
-  const sorted = [...result2].sort(compareCodeUnits5);
+  const sorted = [...result2].sort(compareCodeUnits6);
   if (new Set(result2).size !== result2.length || canonicalJson4(result2) !== canonicalJson4(sorted)) {
     throw new Error(`context_replay_${field}_invalid`);
   }
@@ -204577,7 +205306,7 @@ function requireAllowedKeys(value, allowed) {
     throw new Error("context_replay_object_shape_invalid");
   }
 }
-function compareCodeUnits5(left, right) {
+function compareCodeUnits6(left, right) {
   if (left < right) return -1;
   if (left > right) return 1;
   return 0;
@@ -205275,7 +206004,7 @@ var invalid4 = (diagnosticCode) => ({
 function exactRecord(value, keys5) {
   return !!value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).length === keys5.length && keys5.every((key) => Object.hasOwn(value, key));
 }
-function boundedText(value, max = 2048) {
+function boundedText2(value, max = 2048) {
   return typeof value === "string" && Buffer.byteLength(value, "utf8") <= max;
 }
 function validateLifecycleResponse(bytes2, prepared, actualModel, requestHash, maxResponseBytes = REVALIDATION_LIMITS.responseBytes) {
@@ -205313,7 +206042,7 @@ function validateLifecycleResponse(bytes2, prepared, actualModel, requestHash, m
     ]) || typeof raw.targetId !== "string" || seen.has(raw.targetId))
       return invalid4("result_invalid");
     const target = known.get(raw.targetId);
-    if (!target || raw.fingerprint !== target.witness.fingerprint || typeof raw.verdict !== "string" || !["resolved", "still_valid", "uncertain"].includes(raw.verdict) || typeof raw.confidence !== "number" || !Number.isFinite(raw.confidence) || raw.confidence < 0 || raw.confidence > 1 || typeof raw.scopeSufficient !== "boolean" || !boundedText(raw.failureCondition) || !boundedText(raw.fixExplanation) || !Array.isArray(raw.evidence) || raw.evidence.length > 6)
+    if (!target || raw.fingerprint !== target.witness.fingerprint || typeof raw.verdict !== "string" || !["resolved", "still_valid", "uncertain"].includes(raw.verdict) || typeof raw.confidence !== "number" || !Number.isFinite(raw.confidence) || raw.confidence < 0 || raw.confidence > 1 || typeof raw.scopeSufficient !== "boolean" || !boundedText2(raw.failureCondition) || !boundedText2(raw.fixExplanation) || !Array.isArray(raw.evidence) || raw.evidence.length > 6)
       return invalid4("result_invalid");
     seen.add(raw.targetId);
     const evidence = [];
@@ -205325,7 +206054,7 @@ function validateLifecycleResponse(bytes2, prepared, actualModel, requestHash, m
         "endLine",
         "quote",
         "reason"
-      ]) || typeof citation.path !== "string" || citation.path !== target.sourcePath || typeof citation.blobOid !== "string" || !Number.isInteger(citation.startLine) || !Number.isInteger(citation.endLine) || !boundedText(citation.quote, 4096) || !citation.quote.trim() || !boundedText(citation.reason) || !citation.reason.trim())
+      ]) || typeof citation.path !== "string" || citation.path !== target.sourcePath || typeof citation.blobOid !== "string" || !Number.isInteger(citation.startLine) || !Number.isInteger(citation.endLine) || !boundedText2(citation.quote, 4096) || !citation.quote.trim() || !boundedText2(citation.reason) || !citation.reason.trim())
         return invalid4("evidence_invalid");
       const source = prepared.packet.sources.find(
         (source2) => source2.path === citation.path && source2.blobOid === citation.blobOid && source2.headSha === prepared.packet.scope.headSha
@@ -205354,18 +206083,6 @@ function validateLifecycleResponse(bytes2, prepared, actualModel, requestHash, m
     });
   }
   return { valid: true, results };
-}
-
-// src/finding-revalidation/domain/resolve-confidence-policy.ts
-var DEFAULT_RESOLVE_CONFIDENCE = Object.freeze({ critical: 0.9, major: 0.85, minor: 0.8, unknown: 0.9 });
-function resolveRevalidationConfidenceThresholds(overrides) {
-  const thresholds = { ...DEFAULT_RESOLVE_CONFIDENCE };
-  for (const severity of Object.keys(thresholds)) {
-    const value = overrides?.[severity];
-    if (typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1)
-      thresholds[severity] = value;
-  }
-  return Object.freeze(thresholds);
 }
 
 // src/finding-revalidation/application/plan-revalidation.ts
@@ -205971,63 +206688,7 @@ var import_crypto29 = require("crypto");
 var import_crypto28 = require("crypto");
 
 // src/github/comment-fingerprint.ts
-var import_crypto25 = require("crypto");
-
-// src/review-projection/domain/finding-marker.ts
-var RESERVED_FINDING_MARKER_PREFIX_RE = /(?:review-router-finding:|reviewrouter:finding:v2:)/gi;
-var LEGACY_FINDING_MARKER_RE = /<!--\s*review-router-finding:([a-f0-9]{24,64})\s*-->/gi;
-var V2_FINDING_MARKER_RE = /(?<!\S)reviewrouter:finding:v2:((?:rrl_[a-f0-9]{32}|[a-f0-9]{24,64}))(?=$|[ \t\r\n])/g;
-var RESERVED_FINDING_MARKER_COMMENT_RE = /<!--(?:(?!-->)[\s\S])*(?:review-router-finding:|reviewrouter:finding:v2:)(?:(?!-->)[\s\S])*-->/gi;
-var UNCLOSED_RESERVED_FINDING_MARKER_COMMENT_RE = /<!--(?:(?!-->)[\s\S])*(?:review-router-finding:|reviewrouter:finding:v2:)[\s\S]*$/gi;
-var RESERVED_FINDING_MARKER_TOKEN_RE = /(?:review-router-finding:|reviewrouter:finding:v2:)[^\s<]*/gi;
-function parseFindingMarker(body2) {
-  if (!body2) return { kind: "absent" /* Absent */ };
-  const reservedPrefixOffsets = Array.from(
-    body2.matchAll(RESERVED_FINDING_MARKER_PREFIX_RE),
-    (match2) => match2.index
-  ).filter((offset) => offset !== void 0);
-  if (reservedPrefixOffsets.length === 0) {
-    return { kind: "absent" /* Absent */ };
-  }
-  const matches = [
-    ...collectMarkerMatches(body2, LEGACY_FINDING_MARKER_RE),
-    ...collectMarkerMatches(body2, V2_FINDING_MARKER_RE)
-  ];
-  const everyReservedPrefixIsValid = reservedPrefixOffsets.every(
-    (offset) => matches.some((match2) => offset >= match2.start && offset < match2.end)
-  );
-  if (!everyReservedPrefixIsValid) {
-    return { kind: "malformed" /* Malformed */ };
-  }
-  const fingerprints = Array.from(
-    new Set(matches.map((match2) => match2.fingerprint))
-  ).sort();
-  if (fingerprints.length === 1) {
-    return {
-      kind: "valid" /* Valid */,
-      fingerprint: fingerprints[0]
-    };
-  }
-  if (fingerprints.length > 1) {
-    return { kind: "conflict" /* Conflict */, fingerprints };
-  }
-  return { kind: "malformed" /* Malformed */ };
-}
-function stripReservedFindingMarkerSyntax(body2) {
-  return body2.replace(RESERVED_FINDING_MARKER_COMMENT_RE, "").replace(UNCLOSED_RESERVED_FINDING_MARKER_COMMENT_RE, "").replace(RESERVED_FINDING_MARKER_TOKEN_RE, "").replace(/<!--\s*-->/g, "").trim();
-}
-function findingMarkerV2(fingerprint) {
-  return `reviewrouter:finding:v2:${fingerprint}`;
-}
-function collectMarkerMatches(body2, pattern) {
-  return Array.from(body2.matchAll(pattern), (match2) => ({
-    start: match2.index ?? 0,
-    end: (match2.index ?? 0) + match2[0].length,
-    fingerprint: (match2[1] ?? "").toLowerCase()
-  }));
-}
-
-// src/github/comment-fingerprint.ts
+var import_crypto27 = require("crypto");
 var INLINE_MARKER_RE_GLOBAL = /<!--\s*(?:review-router|ai-robot-review)-inline:([a-f0-9]{16})\s*-->/gi;
 var MAX_NEARBY_LINE_DISTANCE = 12;
 function stripInlineFingerprintMarkers(body2) {
@@ -206103,7 +206764,7 @@ function stableFindingFingerprint(input) {
     normalizeForSignature(stripSeverityPrefix(input.title)),
     normalizeForSignature(input.message).slice(0, 800)
   ].join("\n");
-  return (0, import_crypto25.createHash)("sha256").update(canonical).digest("hex").slice(0, 32);
+  return (0, import_crypto27.createHash)("sha256").update(canonical).digest("hex").slice(0, 32);
 }
 function semanticText(body2) {
   return body2.replace(/```[\s\S]*?```/g, " ").replace(/<details[\s\S]*?<\/details>/gi, " ").replace(/<sub[\s\S]*?<\/sub>/gi, " ").replace(/<!--[\s\S]*?-->/g, " ").replace(/<[^>]+>/g, " ").replace(/\*\*Severity:\*\*[\s\S]*?(?:\n\n|$)/gi, " ").replace(/\*\*Provider:\*\*[\s\S]*?(?:\n\n|$)/gi, " ").replace(/\*\*Suggestion:\*\*[\s\S]*?(?:\n\n|$)/gi, " ");
@@ -206218,641 +206879,6 @@ var STOPWORDS = /* @__PURE__ */ new Set([
   "with",
   "would"
 ]);
-
-// src/review-projection/domain/review-projection-limits.ts
-var REVIEW_PROJECTION_ABSOLUTE_LIMITS = {
-  maxProjectionBytes: 2e6,
-  maxFindings: 1e3,
-  maxReferencesPerFinding: 100,
-  maxLineageHints: 2e3,
-  maxLifecycleTargets: 2e3,
-  maxRevisionFiles: 5e3,
-  maxDiffBytes: 2e6,
-  maxSummaryBytes: 65e3,
-  maxCheckSummaryBytes: 65e3,
-  maxInlineComments: 500,
-  maxInlineCommentsPerChunk: 50,
-  maxInlineChunks: 20,
-  maxInlineCommentBodyBytes: 65e3,
-  maxStringBytes: 65e3
-};
-var ReviewProjectionLimitError = class extends Error {
-  constructor(limitName, actual, maximum) {
-    super(
-      `review projection ${limitName} exceeded: ${actual} is greater than ${maximum}`
-    );
-    this.limitName = limitName;
-    this.actual = actual;
-    this.maximum = maximum;
-    this.name = "ReviewProjectionLimitError";
-  }
-};
-function validateReviewProjectionLimits(limits) {
-  for (const key of Object.keys(REVIEW_PROJECTION_ABSOLUTE_LIMITS)) {
-    const value = limits[key];
-    const absoluteMaximum = REVIEW_PROJECTION_ABSOLUTE_LIMITS[key];
-    if (!Number.isSafeInteger(value) || value <= 0) {
-      throw new Error(`review projection ${key} must be a positive integer`);
-    }
-    if (value > absoluteMaximum) {
-      throw new ReviewProjectionLimitError(key, value, absoluteMaximum);
-    }
-  }
-  return Object.freeze({ ...limits });
-}
-function assertWithinProjectionLimit(limitName, actual, limits) {
-  const maximum = limits[limitName];
-  if (actual > maximum) {
-    throw new ReviewProjectionLimitError(limitName, actual, maximum);
-  }
-}
-
-// src/review-projection/domain/review-projection.ts
-var FindingSeverity = /* @__PURE__ */ ((FindingSeverity3) => {
-  FindingSeverity3["Critical"] = "critical";
-  FindingSeverity3["Major"] = "major";
-  FindingSeverity3["Minor"] = "minor";
-  return FindingSeverity3;
-})(FindingSeverity || {});
-var LifecycleRevalidationVerdict = /* @__PURE__ */ ((LifecycleRevalidationVerdict2) => {
-  LifecycleRevalidationVerdict2["Resolved"] = "resolved";
-  LifecycleRevalidationVerdict2["StillValid"] = "still_valid";
-  LifecycleRevalidationVerdict2["Uncertain"] = "uncertain";
-  return LifecycleRevalidationVerdict2;
-})(LifecycleRevalidationVerdict || {});
-function coverageManifestFileStatusRank(status) {
-  switch (status) {
-    case "unreviewed":
-      return 0;
-    case "skipped":
-      return 1;
-    case "metadata-only":
-      return 2;
-    case "compacted":
-      return 3;
-    case "full":
-      return 4;
-    default:
-      return 5;
-  }
-}
-
-// src/review-projection/domain/review-projection-canonicalizer.ts
-var import_crypto26 = require("crypto");
-function canonicalizeReviewProjection(envelope) {
-  return JSON.stringify(toCanonicalValue(envelope));
-}
-function hashReviewProjectionCanonicalJson(canonicalJson18) {
-  return (0, import_crypto26.createHash)("sha256").update(canonicalJson18, "utf8").digest("hex");
-}
-function hashProjectionFact(value) {
-  return (0, import_crypto26.createHash)("sha256").update(JSON.stringify(toCanonicalValue(value)), "utf8").digest("hex");
-}
-function deepFreezeProjection(value) {
-  if (value === null || typeof value !== "object" || Object.isFrozen(value)) {
-    return value;
-  }
-  for (const child of Object.values(value)) {
-    deepFreezeProjection(child);
-  }
-  return Object.freeze(value);
-}
-function toCanonicalValue(value) {
-  if (value === null || typeof value !== "object") {
-    if (typeof value === "number" && !Number.isFinite(value)) {
-      throw new Error("review projection contains a non-finite number");
-    }
-    return value;
-  }
-  if (Array.isArray(value)) {
-    return value.map(toCanonicalValue);
-  }
-  const canonical = {};
-  for (const key of Object.keys(value).sort()) {
-    const child = value[key];
-    if (child !== void 0) {
-      canonical[key] = toCanonicalValue(child);
-    }
-  }
-  return canonical;
-}
-
-// src/review-projection/domain/current-review-projector.ts
-var CurrentReviewProjector = class {
-  projectOccurrences(input) {
-    const occurrences = [];
-    const matchedLineages = /* @__PURE__ */ new Set();
-    for (const finding of input.selectedFindings) {
-      const hint = this.matchPriorLineage(finding, input.priorLineageHints);
-      const lineageId = hint?.lineageId ?? this.createLineageId(input.scope, finding);
-      if (hint) matchedLineages.add(hint.lineageId);
-      const target = this.findTargetForLineage(
-        lineageId,
-        input.inventory.targets
-      );
-      const suppressed = target?.disposition === "command_suppressed" /* CommandSuppressed */;
-      const state3 = suppressed ? "suppressed_by_human" /* SuppressedByHuman */ : hint ? hint.severity === finding.severity ? "reconfirmed" /* Reconfirmed */ : "changed" /* Changed */ : "new" /* New */;
-      occurrences.push({
-        lineageId,
-        sourceFindingIds: sortedUnique(finding.sourceFindingIds),
-        state: state3,
-        severity: finding.severity,
-        ...hint && hint.severity !== finding.severity ? { previousSeverity: hint.severity } : {},
-        category: finding.category,
-        normalizedFailureModeHash: finding.normalizedFailureModeHash,
-        ...finding.symbolAnchor ? { symbolAnchor: finding.symbolAnchor } : {},
-        trustedMarker: lineageId,
-        ...finding.anchorVerified !== void 0 ? { anchorVerified: finding.anchorVerified } : {},
-        title: finding.title,
-        message: finding.message,
-        ...finding.suggestion ? { suggestion: finding.suggestion } : {},
-        filePath: finding.filePath,
-        ...finding.startLine !== void 0 ? { startLine: finding.startLine } : {},
-        ...finding.line !== void 0 ? { line: finding.line } : {},
-        ...finding.endLine !== void 0 ? { endLine: finding.endLine } : {},
-        placement: summaryPlacement(lineageId, finding.filePath, "pending"),
-        providerVoteKeys: sortedUnique(finding.providerVoteKeys),
-        observationIds: sortedUnique(finding.observationIds),
-        firstSeenHeadSha: hint?.firstSeenHeadSha ?? input.scope.reviewedHeadSha,
-        sourceHeadSha: input.scope.reviewedHeadSha,
-        blocking: false
-      });
-    }
-    const decisionByTarget = new Map(
-      input.lifecycleDecisions.map((decision) => [decision.targetId, decision])
-    );
-    for (const hint of input.priorLineageHints) {
-      if (matchedLineages.has(hint.lineageId) || !hint.active) continue;
-      const target = this.findTargetForLineage(
-        hint.lineageId,
-        input.inventory.targets
-      );
-      const decision = target ? decisionByTarget.get(target.targetId) : void 0;
-      const observations = (input.inventory.resolvedObservations ?? []).filter(
-        (item) => item.lineageId === hint.lineageId && item.trustedMarker === hint.lineageId
-      );
-      const confirmedClosed = input.inventory.complete && !input.inventory.targets.some(
-        (item) => item.trustedMarker === hint.lineageId
-      ) && observations.length === 1 && observations[0].confirmed;
-      const state3 = confirmedClosed ? "resolved" /* Resolved */ : target ? this.priorOccurrenceState(target, decision?.verdict) : "carried_unverified" /* CarriedUnverified */;
-      occurrences.push({
-        lineageId: hint.lineageId,
-        sourceFindingIds: [],
-        state: state3,
-        severity: hint.severity,
-        category: hint.category,
-        normalizedFailureModeHash: hint.normalizedFailureModeHash,
-        ...hint.symbolAnchor ? { symbolAnchor: hint.symbolAnchor } : {},
-        trustedMarker: hint.lineageId,
-        title: hint.title,
-        message: hint.message,
-        filePath: target?.currentPath ?? hint.filePath,
-        ...hint.startLine !== void 0 ? { startLine: hint.startLine } : {},
-        ...target?.currentLine !== void 0 ? { line: target.currentLine } : hint.line !== void 0 ? { line: hint.line } : {},
-        ...hint.endLine !== void 0 ? { endLine: hint.endLine } : {},
-        placement: summaryPlacement(
-          hint.lineageId,
-          target?.currentPath ?? hint.filePath,
-          "historical occurrence"
-        ),
-        providerVoteKeys: [],
-        observationIds: [],
-        firstSeenHeadSha: hint.firstSeenHeadSha,
-        sourceHeadSha: input.scope.reviewedHeadSha,
-        blocking: false
-      });
-    }
-    return sortOccurrences(occurrences);
-  }
-  priorOccurrenceState(target, verdict) {
-    if (target.disposition === "command_suppressed" /* CommandSuppressed */) {
-      return "suppressed_by_human" /* SuppressedByHuman */;
-    }
-    if (target.disposition === "human_reply" /* HumanReply */) {
-      return "uncertain" /* Uncertain */;
-    }
-    if (hasValidTrustedResolutionMarker(target)) {
-      return "carried_unverified" /* CarriedUnverified */;
-    }
-    if (verdict === "resolved" /* Resolved */) {
-      return "carried_unverified" /* CarriedUnverified */;
-    }
-    if (verdict === "still_valid" /* StillValid */) {
-      return "carried_unverified" /* CarriedUnverified */;
-    }
-    return "uncertain" /* Uncertain */;
-  }
-  matchPriorLineage(finding, hints) {
-    const byMarker = finding.trustedMarker ? hints.filter(
-      (hint) => hint.trustedMarker === finding.trustedMarker && hint.normalizedFailureModeHash === finding.normalizedFailureModeHash
-    ) : [];
-    if (byMarker.length === 1) return byMarker[0];
-    if (byMarker.length > 1) return void 0;
-    const byAnchor = hints.filter(
-      (hint) => hint.category === finding.category && hint.normalizedFailureModeHash === finding.normalizedFailureModeHash && Boolean(hint.symbolAnchor) && hint.symbolAnchor === finding.symbolAnchor
-    );
-    if (byAnchor.length === 1) return byAnchor[0];
-    if (byAnchor.length > 1) return void 0;
-    const byLocation = hints.filter(
-      (hint) => hint.category === finding.category && hint.normalizedFailureModeHash === finding.normalizedFailureModeHash && normalizePath(hint.filePath) === normalizePath(finding.filePath) && hint.line !== void 0 && finding.line !== void 0 && Math.abs(hint.line - finding.line) <= 2
-    );
-    return byLocation.length === 1 ? byLocation[0] : void 0;
-  }
-  findTargetForLineage(lineageId, targets) {
-    const matches = targets.filter(
-      (target) => target.trustedMarker === lineageId
-    );
-    return matches.length === 1 ? matches[0] : void 0;
-  }
-  createLineageId(scope, finding) {
-    return `rrl_${hashProjectionFact({
-      scmRepositoryIdentityId: scope.scmRepositoryIdentityId,
-      pullRequestNumber: scope.pullRequestNumber,
-      category: finding.category,
-      normalizedFailureModeHash: finding.normalizedFailureModeHash,
-      symbolAnchor: finding.symbolAnchor ?? null,
-      firstSeenHeadSha: scope.reviewedHeadSha,
-      trustedMarker: finding.trustedMarker ?? null
-    }).slice(0, 32)}`;
-  }
-};
-function hasValidTrustedResolutionMarker(target) {
-  const marker2 = target.resolutionMarker;
-  return Boolean(
-    marker2 && marker2.trust === "trusted" /* Trusted */ && marker2.schemaVersion === "reviewrouter-lifecycle-resolution.v1" && marker2.targetId === target.targetId && marker2.fingerprint === target.trustedMarker
-  );
-}
-function summaryPlacement(lineageId, path19, reason) {
-  return {
-    lineageId,
-    kind: "summary" /* Summary */,
-    path: path19,
-    reason
-  };
-}
-function sortOccurrences(occurrences) {
-  const stateOrder = {
-    ["new" /* New */]: 0,
-    ["changed" /* Changed */]: 1,
-    ["reconfirmed" /* Reconfirmed */]: 2,
-    ["carried_unverified" /* CarriedUnverified */]: 3,
-    ["uncertain" /* Uncertain */]: 4,
-    ["resolved" /* Resolved */]: 5,
-    ["suppressed_by_human" /* SuppressedByHuman */]: 6
-  };
-  const severityOrder2 = {
-    critical: 0,
-    major: 1,
-    minor: 2
-  };
-  return [...occurrences].sort(
-    (left, right) => stateOrder[left.state] - stateOrder[right.state] || severityOrder2[left.severity] - severityOrder2[right.severity] || left.filePath.localeCompare(right.filePath) || (left.line ?? 0) - (right.line ?? 0) || left.lineageId.localeCompare(right.lineageId)
-  );
-}
-function normalizePath(path19) {
-  return path19.replace(/\\/g, "/").replace(/^\.\//, "").toLowerCase();
-}
-function sortedUnique(values) {
-  return Array.from(new Set(values)).sort(
-    (left, right) => left.localeCompare(right)
-  );
-}
-
-// src/review-projection/domain/review-lifecycle-observation.ts
-var import_crypto27 = require("crypto");
-var REVIEW_LIFECYCLE_THREAD_STATE_VERSION = "review_lifecycle_thread_state.v1";
-var REVIEW_LIFECYCLE_MARKER_FINGERPRINT = /^(?:rrl_[a-f0-9]{32}|[a-f0-9]{24,64})$/;
-var RFC3339_TIMESTAMP = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/;
-function isReviewLifecycleMarkerFingerprint(value) {
-  return typeof value === "string" && REVIEW_LIFECYCLE_MARKER_FINGERPRINT.test(value);
-}
-function hashReviewLifecycleThreadState(input) {
-  requireIdentifier(input.threadId, "thread_id");
-  if (input.comments.length === 0) {
-    throw new Error("review_lifecycle_thread_state_comments_missing");
-  }
-  const seenCommentIds = /* @__PURE__ */ new Set();
-  const comments = [...input.comments].sort((left, right) => compareCodeUnits6(left.id, right.id)).map((comment) => {
-    const commentId = requireIdentifier(comment.id, "comment_id");
-    if (seenCommentIds.has(commentId)) {
-      throw new Error("review_lifecycle_thread_state_comment_id_duplicate");
-    }
-    seenCommentIds.add(commentId);
-    return [
-      commentId,
-      normalizeAuthorLogin(comment.authorLogin),
-      sha25612(comment.body ?? ""),
-      normalizeReviewLifecycleTimestamp(comment.createdAt),
-      normalizeReviewLifecycleTimestamp(
-        comment.updatedAt ?? comment.createdAt
-      )
-    ];
-  });
-  const preimage = JSON.stringify([
-    REVIEW_LIFECYCLE_THREAD_STATE_VERSION,
-    input.threadId,
-    comments
-  ]);
-  return sha25612(preimage);
-}
-function requireIdentifier(value, field) {
-  if (typeof value !== "string" || value.length === 0) {
-    throw new Error(`review_lifecycle_thread_state_${field}_invalid`);
-  }
-  return value;
-}
-function normalizeAuthorLogin(value) {
-  if (value === null || value === void 0) return null;
-  if (typeof value !== "string" || value.length === 0) {
-    throw new Error("review_lifecycle_thread_state_author_login_invalid");
-  }
-  return value.toLowerCase();
-}
-function normalizeReviewLifecycleTimestamp(value) {
-  if (typeof value !== "string" || value.length === 0) {
-    throw new Error("review_lifecycle_thread_state_timestamp_invalid");
-  }
-  const match2 = RFC3339_TIMESTAMP.exec(value);
-  if (match2 === null || !hasValidTimestampFields(match2)) {
-    throw new Error("review_lifecycle_thread_state_timestamp_invalid");
-  }
-  const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) {
-    throw new Error("review_lifecycle_thread_state_timestamp_invalid");
-  }
-  return parsed.toISOString();
-}
-function hasValidTimestampFields(match2) {
-  const year = Number(match2[1]);
-  const month = Number(match2[2]);
-  const day = Number(match2[3]);
-  const hour = Number(match2[4]);
-  const minute = Number(match2[5]);
-  const second = Number(match2[6]);
-  const offset = match2[7];
-  if (month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month) || hour > 23 || minute > 59 || second > 59) {
-    return false;
-  }
-  if (offset !== "Z") {
-    const offsetHour = Number(offset.slice(1, 3));
-    const offsetMinute = Number(offset.slice(4, 6));
-    if (offsetHour > 23 || offsetMinute > 59) return false;
-  }
-  return true;
-}
-function daysInMonth(year, month) {
-  if (month === 2) {
-    const leapYear = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
-    return leapYear ? 29 : 28;
-  }
-  return [4, 6, 9, 11].includes(month) ? 30 : 31;
-}
-function sha25612(value) {
-  return (0, import_crypto27.createHash)("sha256").update(value, "utf8").digest("hex");
-}
-function compareCodeUnits6(left, right) {
-  if (left < right) return -1;
-  if (left > right) return 1;
-  return 0;
-}
-
-// src/review-projection/domain/comparison-baseline.ts
-var boundedText2 = external_exports.string().min(1).refine((value) => Buffer.byteLength(value) <= REVIEW_PROJECTION_ABSOLUTE_LIMITS.maxStringBytes);
-var sha = external_exports.string().regex(/^[a-f0-9]{40}$/);
-var digest3 = external_exports.string().regex(/^[a-f0-9]{64}$/);
-var line = external_exports.number().int().positive().safe();
-var hintSchema = external_exports.object({
-  lineageId: external_exports.string().regex(/^rrl_[a-f0-9]{32}$/),
-  category: boundedText2,
-  normalizedFailureModeHash: digest3,
-  symbolAnchor: boundedText2.optional(),
-  trustedMarker: external_exports.string().regex(/^(?:rrl_[a-f0-9]{32}|[a-f0-9]{24,64})$/).optional(),
-  severity: external_exports.nativeEnum(FindingSeverity),
-  title: boundedText2,
-  message: boundedText2,
-  filePath: boundedText2,
-  startLine: line.optional(),
-  line: line.optional(),
-  endLine: line.optional(),
-  firstSeenHeadSha: sha,
-  lastSeenHeadSha: sha,
-  active: external_exports.boolean()
-}).strict();
-var appliedResolutionSchema = external_exports.object({
-  lineageId: external_exports.string().regex(/^rrl_[a-f0-9]{32}$/),
-  targetId: boundedText2,
-  threadId: boundedText2,
-  markerFingerprint: external_exports.string().regex(/^(?:rrl_[a-f0-9]{32}|[a-f0-9]{24,64})$/),
-  resolvedAt: external_exports.string().refine((value) => {
-    const date4 = new Date(value);
-    return Number.isFinite(date4.getTime()) && date4.toISOString() === value;
-  })
-}).strict();
-var baselineSchema = external_exports.object({
-  schemaVersion: external_exports.literal("comparison_baseline.v1"),
-  sourceReviewedHeadSha: sha,
-  sourceReviewRevisionHash: digest3,
-  sourceExecutionGeneration: external_exports.string().regex(/^[1-9][0-9]{0,18}$/).refine((value) => BigInt(value) <= 9223372036854775807n),
-  snapshotVersion: external_exports.number().int().positive().safe(),
-  projectionPolicyVersion: external_exports.enum([
-    "review-projection-policy.v5-t0",
-    "review-projection-policy.v6-comparison",
-    "review-projection-policy.v7-lifecycle-verification"
-  ]),
-  projectionEnvelopeVersion: external_exports.literal("review_projection.v1"),
-  priorLineageHints: external_exports.array(hintSchema).max(REVIEW_PROJECTION_ABSOLUTE_LIMITS.maxLineageHints),
-  appliedResolutions: external_exports.array(appliedResolutionSchema).max(REVIEW_PROJECTION_ABSOLUTE_LIMITS.maxLifecycleTargets)
-}).strict();
-function parseReviewComparisonBaseline(value) {
-  if (typeof value !== "string" || Buffer.byteLength(value) > REVIEW_PROJECTION_ABSOLUTE_LIMITS.maxProjectionBytes)
-    return null;
-  try {
-    const parsed = baselineSchema.safeParse(JSON.parse(value));
-    if (!parsed.success) return null;
-    const hints = parsed.data.priorLineageHints;
-    const resolutions = parsed.data.appliedResolutions;
-    if (new Set(
-      resolutions.map(
-        (item) => JSON.stringify([item.lineageId, item.threadId, item.targetId])
-      )
-    ).size !== resolutions.length)
-      return null;
-    if (resolutions.some(
-      (item) => !hints.some((hint) => hint.lineageId === item.lineageId) || item.markerFingerprint !== item.lineageId
-    ))
-      return null;
-    if (new Set(hints.map((hint) => hint.lineageId)).size !== hints.length)
-      return null;
-    if (hints.some(
-      (hint) => hint.startLine !== void 0 && hint.endLine !== void 0 && hint.startLine > hint.endLine
-    ))
-      return null;
-    return deepFreezeProjection(parsed.data);
-  } catch {
-    return null;
-  }
-}
-
-// src/review-projection/domain/review-presentation.ts
-function deriveReviewPresentation(input) {
-  const baseline = input.baseline?.sourceReviewedHeadSha !== input.reviewedHeadSha ? input.baseline : null;
-  const prior = new Map(
-    baseline?.priorLineageHints.map((hint) => [hint.lineageId, hint])
-  );
-  const occurrences = new Map(
-    input.occurrences.map((item) => [item.lineageId, item])
-  );
-  const severity = { critical: 0, major: 0, minor: 0, info: 0 };
-  const changes = { new: 0, resolved: 0, open: 0, unverified: 0 };
-  for (const item of occurrences.values()) {
-    if (item.state === "suppressed_by_human" /* SuppressedByHuman */) continue;
-    if (item.state === "resolved" /* Resolved */) {
-      if (prior.get(item.lineageId)?.active) changes.resolved++;
-      continue;
-    }
-    severity[item.severity]++;
-    changes.open++;
-    if (!prior.has(item.lineageId) && [
-      "new" /* New */,
-      "reconfirmed" /* Reconfirmed */,
-      "changed" /* Changed */
-    ].includes(item.state))
-      changes.new++;
-    if ([
-      "carried_unverified" /* CarriedUnverified */,
-      "uncertain" /* Uncertain */
-    ].includes(item.state))
-      changes.unverified++;
-  }
-  const facts = input.lifecycleVerificationFacts;
-  if (facts && new Set(facts.map((fact) => fact.targetId)).size !== facts.length)
-    throw new Error("duplicate lifecycle confirmation target");
-  const verification = facts ? { confirmedOpen: 0, fixesVerified: 0, unverified: 0 } : void 0;
-  const replacedLineages = /* @__PURE__ */ new Set();
-  const countedOpen = /* @__PURE__ */ new Set();
-  const countedFixes = /* @__PURE__ */ new Set();
-  const countedUnverified = /* @__PURE__ */ new Set();
-  for (const fact of facts ?? []) {
-    const identity = fact.lineageId ?? fact.targetId;
-    const occurrence = fact.lineageId ? occurrences.get(fact.lineageId) : void 0;
-    const current = occurrence && [
-      "new" /* New */,
-      "reconfirmed" /* Reconfirmed */,
-      "changed" /* Changed */
-    ].includes(occurrence.state);
-    if (fact.confirmationState === "unverified") {
-      if (!current && !countedUnverified.has(identity))
-        verification.unverified++;
-      countedUnverified.add(identity);
-      continue;
-    }
-    if (fact.confirmationState === "native_resolved") continue;
-    if (fact.confirmationState === "confirmed_open" && !countedOpen.has(identity))
-      verification.confirmedOpen++;
-    if (fact.confirmationState === "fix_confirmed_thread_open" && !countedFixes.has(identity))
-      verification.fixesVerified++;
-    if (fact.confirmationState === "fix_confirmed_thread_open")
-      countedFixes.add(identity);
-    if (current) {
-      if (fact.confirmationState === "confirmed_open")
-        countedOpen.add(identity);
-      continue;
-    }
-    if (occurrence && !replacedLineages.has(occurrence.lineageId) && [
-      "carried_unverified" /* CarriedUnverified */,
-      "uncertain" /* Uncertain */
-    ].includes(occurrence.state)) {
-      severity[occurrence.severity]--;
-      changes.open--;
-      changes.unverified--;
-      replacedLineages.add(occurrence.lineageId);
-    }
-    if (fact.confirmationState === "confirmed_open" && !countedOpen.has(identity)) {
-      countedOpen.add(identity);
-      if (fact.severity !== "unknown") severity[fact.severity]++;
-      changes.open++;
-    }
-  }
-  return Object.freeze({
-    variant: baseline ? "update" : "first",
-    state: input.incomplete || input.coverage.state !== "complete" /* Complete */ ? "incomplete" : "complete",
-    severity: Object.freeze(severity),
-    ...verification ? { verification: Object.freeze(verification) } : {},
-    coverage: Object.freeze({
-      reviewed: input.coverage.reviewedFiles,
-      total: input.coverage.totalFiles
-    }),
-    ...baseline ? { changes: Object.freeze(changes) } : {}
-  });
-}
-
-// src/review-projection/domain/lifecycle-verification.ts
-function projectLifecycleVerification(input) {
-  const { context: context5, inventory } = input;
-  const roster = new Set(context5.plannedProviderVoteKeys);
-  if (roster.size !== context5.plannedProviderVoteKeys.length || [...roster].some((key) => !key)) {
-    throw new Error("lifecycle verification roster invalid");
-  }
-  const verificationTargets = inventory.targets.filter(
-    (target) => target.disposition !== "command_suppressed" /* CommandSuppressed */
-  );
-  return verificationTargets.map((target) => {
-    const hints = input.priorLineageHints.filter(
-      (hint) => hint.active && hint.lineageId === target.trustedMarker
-    );
-    const accepted = context5.observations.filter(
-      (observation) => observation.targetId === target.targetId && roster.has(observation.providerVoteKey) && input.authoritativeObservationIds.includes(observation.observationId) && observation.reviewedHeadSha === inventory.loadedForHeadSha && observation.threadId === target.threadId && observation.fingerprint === target.trustedMarker && observation.threadStateHash === target.threadStateHash && observation.parentCommentUpdatedAt === target.parentCommentUpdatedAt
-    );
-    const byIdentity = /* @__PURE__ */ new Map();
-    for (const observation of accepted) {
-      byIdentity.set(observation.providerVoteKey, [
-        ...byIdentity.get(observation.providerVoteKey) ?? [],
-        observation
-      ]);
-    }
-    const votes = [...byIdentity.values()].filter((items) => items.length === 1).flat();
-    const veto = input.recurrenceVetoTargetIds.includes(target.targetId);
-    const safe = inventory.complete && target.disposition === "active" /* Active */;
-    const threshold = resolveRevalidationConfidenceThresholds(
-      context5.resolveConfidence
-    )[target.severity];
-    const resolved = safe && !veto && roster.size > 0 && votes.length === roster.size && votes.every(
-      (vote) => vote.verdict === "resolved" /* Resolved */ && (vote.confidence ?? 0) >= threshold
-    );
-    const open3 = safe && votes.some(
-      (vote) => vote.verdict === "still_valid" /* StillValid */
-    );
-    const semanticVerdict = resolved ? "resolved" /* Resolved */ : open3 ? "still_valid" /* StillValid */ : "uncertain" /* Uncertain */;
-    const partial2 = input.coverage.state === "partial" /* Partial */;
-    return {
-      targetId: target.targetId,
-      ...hints.length === 1 ? { lineageId: hints[0].lineageId } : {},
-      semanticVerdict,
-      confirmationState: resolved ? "fix_confirmed_thread_open" : open3 ? "confirmed_open" : "unverified",
-      severity: target.severity,
-      observationIds: [
-        ...new Set(votes.map((vote) => vote.observationId))
-      ].sort(),
-      providerVoteKeys: [
-        ...new Set(votes.map((vote) => vote.providerVoteKey))
-      ].sort(),
-      reasonCodes: [
-        .../* @__PURE__ */ new Set([
-          ...context5.targetReasonCodes?.[target.targetId] ?? [],
-          ...votes.flatMap((vote) => vote.reasonCodes),
-          ...veto ? ["current_finding_present"] : [],
-          ...!safe ? [
-            target.disposition === "human_reply" /* HumanReply */ ? "human_reply" : "verification_ineligible"
-          ] : [],
-          ...!resolved && !open3 ? [
-            votes.length ? "verification_uncertain" : "missing_or_stale_verification"
-          ] : []
-        ])
-      ].sort(),
-      mutationStatus: resolved ? partial2 ? "blocked_partial_review" : context5.mode === "report" ? "report_only" : target.viewerCanResolve ? "pending" : "not_eligible" : "not_eligible"
-    };
-  });
-}
 
 // src/github/review-thread-inventory.ts
 var DEFAULT_TRUSTED_REVIEW_THREAD_AUTHORS = ["review-router-ai[bot]"];
@@ -223294,6 +223320,14 @@ function requireTimestamp4(value, field) {
 var execFileAsync8 = (0, import_util30.promisify)(import_child_process13.execFile);
 var CODEX_RETRY_POLICY_VERSION = "codex-semantic-retry.v1";
 var SCM_READ_TOKEN_EXPIRY_MARGIN_MS = 3e4;
+function assertLifecycleInventoryPlanningLimit(targetCount, configuredLimit) {
+  const limit = Math.min(
+    configuredLimit ?? REVIEW_PROJECTION_ABSOLUTE_LIMITS.maxLifecycleTargets,
+    REVIEW_PROJECTION_ABSOLUTE_LIMITS.maxLifecycleTargets
+  );
+  if (!Number.isSafeInteger(targetCount) || targetCount < 0 || !Number.isSafeInteger(limit) || limit < 0 || targetCount > limit)
+    throw new Error("review_action_v2_lifecycle_inventory_limit_exceeded");
+}
 var ProductionT0ReviewRunner = class {
   constructor(fetchImpl = fetch, progress, sourceFactory) {
     this.fetchImpl = fetchImpl;
@@ -223657,6 +223691,10 @@ ${REVIEW_SKILLS_RECEIPT_UNAVAILABLE}
         authorization.facts.headSha
       );
       signal?.throwIfAborted();
+      assertLifecycleInventoryPlanningLimit(
+        initialLifecycle.inventory.targets.length,
+        config2.reviewThreadLifecycleMaxTargets
+      );
       const sharedReviewSkills = reviewSkills;
       const parentAuthorization = authorization;
       const parentRestore = preplanningRestore;
@@ -225975,6 +226013,7 @@ function planReviewerSlotBudgets(input) {
   ProductionT0ReviewRunner,
   ReviewActionV2Client,
   assertLegacyReviewPlanRestorable,
+  assertLifecycleInventoryPlanningLimit,
   createConfiguredProductionInvestigationAgents,
   createProductionT0ReviewRunner,
   createScmReadGitHubClient,

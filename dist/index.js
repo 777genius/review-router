@@ -409,11 +409,11 @@ var require_codegen = __commonJS({
         const rhs = this.rhs === void 0 ? "" : ` = ${this.rhs}`;
         return `${varKind} ${this.name}${rhs};` + _n;
       }
-      optimizeNames(names, constants5) {
+      optimizeNames(names, constants6) {
         if (!names[this.name.str])
           return;
         if (this.rhs)
-          this.rhs = optimizeExpr(this.rhs, names, constants5);
+          this.rhs = optimizeExpr(this.rhs, names, constants6);
         return this;
       }
       get names() {
@@ -430,10 +430,10 @@ var require_codegen = __commonJS({
       render({ _n }) {
         return `${this.lhs} = ${this.rhs};` + _n;
       }
-      optimizeNames(names, constants5) {
+      optimizeNames(names, constants6) {
         if (this.lhs instanceof code_1.Name && !names[this.lhs.str] && !this.sideEffects)
           return;
-        this.rhs = optimizeExpr(this.rhs, names, constants5);
+        this.rhs = optimizeExpr(this.rhs, names, constants6);
         return this;
       }
       get names() {
@@ -494,8 +494,8 @@ var require_codegen = __commonJS({
       optimizeNodes() {
         return `${this.code}` ? this : void 0;
       }
-      optimizeNames(names, constants5) {
-        this.code = optimizeExpr(this.code, names, constants5);
+      optimizeNames(names, constants6) {
+        this.code = optimizeExpr(this.code, names, constants6);
         return this;
       }
       get names() {
@@ -524,12 +524,12 @@ var require_codegen = __commonJS({
         }
         return nodes.length > 0 ? this : void 0;
       }
-      optimizeNames(names, constants5) {
+      optimizeNames(names, constants6) {
         const { nodes } = this;
         let i2 = nodes.length;
         while (i2--) {
           const n2 = nodes[i2];
-          if (n2.optimizeNames(names, constants5))
+          if (n2.optimizeNames(names, constants6))
             continue;
           subtractNames(names, n2.names);
           nodes.splice(i2, 1);
@@ -582,12 +582,12 @@ var require_codegen = __commonJS({
           return void 0;
         return this;
       }
-      optimizeNames(names, constants5) {
+      optimizeNames(names, constants6) {
         var _a3;
-        this.else = (_a3 = this.else) === null || _a3 === void 0 ? void 0 : _a3.optimizeNames(names, constants5);
-        if (!(super.optimizeNames(names, constants5) || this.else))
+        this.else = (_a3 = this.else) === null || _a3 === void 0 ? void 0 : _a3.optimizeNames(names, constants6);
+        if (!(super.optimizeNames(names, constants6) || this.else))
           return;
-        this.condition = optimizeExpr(this.condition, names, constants5);
+        this.condition = optimizeExpr(this.condition, names, constants6);
         return this;
       }
       get names() {
@@ -610,10 +610,10 @@ var require_codegen = __commonJS({
       render(opts) {
         return `for(${this.iteration})` + super.render(opts);
       }
-      optimizeNames(names, constants5) {
-        if (!super.optimizeNames(names, constants5))
+      optimizeNames(names, constants6) {
+        if (!super.optimizeNames(names, constants6))
           return;
-        this.iteration = optimizeExpr(this.iteration, names, constants5);
+        this.iteration = optimizeExpr(this.iteration, names, constants6);
         return this;
       }
       get names() {
@@ -649,10 +649,10 @@ var require_codegen = __commonJS({
       render(opts) {
         return `for(${this.varKind} ${this.name} ${this.loop} ${this.iterable})` + super.render(opts);
       }
-      optimizeNames(names, constants5) {
-        if (!super.optimizeNames(names, constants5))
+      optimizeNames(names, constants6) {
+        if (!super.optimizeNames(names, constants6))
           return;
-        this.iterable = optimizeExpr(this.iterable, names, constants5);
+        this.iterable = optimizeExpr(this.iterable, names, constants6);
         return this;
       }
       get names() {
@@ -694,11 +694,11 @@ var require_codegen = __commonJS({
         (_b = this.finally) === null || _b === void 0 ? void 0 : _b.optimizeNodes();
         return this;
       }
-      optimizeNames(names, constants5) {
+      optimizeNames(names, constants6) {
         var _a3, _b;
-        super.optimizeNames(names, constants5);
-        (_a3 = this.catch) === null || _a3 === void 0 ? void 0 : _a3.optimizeNames(names, constants5);
-        (_b = this.finally) === null || _b === void 0 ? void 0 : _b.optimizeNames(names, constants5);
+        super.optimizeNames(names, constants6);
+        (_a3 = this.catch) === null || _a3 === void 0 ? void 0 : _a3.optimizeNames(names, constants6);
+        (_b = this.finally) === null || _b === void 0 ? void 0 : _b.optimizeNames(names, constants6);
         return this;
       }
       get names() {
@@ -999,7 +999,7 @@ var require_codegen = __commonJS({
     function addExprNames(names, from) {
       return from instanceof code_1._CodeOrName ? addNames(names, from.names) : names;
     }
-    function optimizeExpr(expr, names, constants5) {
+    function optimizeExpr(expr, names, constants6) {
       if (expr instanceof code_1.Name)
         return replaceName(expr);
       if (!canOptimize(expr))
@@ -1014,14 +1014,14 @@ var require_codegen = __commonJS({
         return items;
       }, []));
       function replaceName(n2) {
-        const c2 = constants5[n2.str];
+        const c2 = constants6[n2.str];
         if (c2 === void 0 || names[n2.str] !== 1)
           return n2;
         delete names[n2.str];
         return c2;
       }
       function canOptimize(e) {
-        return e instanceof code_1._Code && e._items.some((c2) => c2 instanceof code_1.Name && names[c2.str] === 1 && constants5[c2.str] !== void 0);
+        return e instanceof code_1._Code && e._items.some((c2) => c2 instanceof code_1.Name && names[c2.str] === 1 && constants6[c2.str] !== void 0);
       }
     }
     function subtractNames(names, from) {
@@ -17580,7 +17580,7 @@ var require_client_h1 = __commonJS({
       kResume,
       kHTTPContext
     } = require_symbols();
-    var constants5 = require_constants2();
+    var constants6 = require_constants2();
     var EMPTY_BUF = Buffer.alloc(0);
     var FastBuffer = Buffer[Symbol.species];
     var addListener = util4.addListener;
@@ -17655,7 +17655,7 @@ var require_client_h1 = __commonJS({
       constructor(client2, socket, { exports: exports3 }) {
         assert2(Number.isFinite(client2[kMaxHeadersSize]) && client2[kMaxHeadersSize] > 0);
         this.llhttp = exports3;
-        this.ptr = this.llhttp.llhttp_alloc(constants5.TYPE.RESPONSE);
+        this.ptr = this.llhttp.llhttp_alloc(constants6.TYPE.RESPONSE);
         this.client = client2;
         this.socket = socket;
         this.timeout = null;
@@ -17750,11 +17750,11 @@ var require_client_h1 = __commonJS({
             currentBufferRef = null;
           }
           const offset = llhttp.llhttp_get_error_pos(this.ptr) - currentBufferPtr;
-          if (ret !== constants5.ERROR.OK) {
+          if (ret !== constants6.ERROR.OK) {
             const body2 = data.subarray(offset);
-            if (ret === constants5.ERROR.PAUSED_UPGRADE) {
+            if (ret === constants6.ERROR.PAUSED_UPGRADE) {
               this.onUpgrade(body2);
-            } else if (ret === constants5.ERROR.PAUSED) {
+            } else if (ret === constants6.ERROR.PAUSED) {
               this.paused = true;
               socket.unshift(body2);
             } else {
@@ -17777,10 +17777,10 @@ var require_client_h1 = __commonJS({
         } finally {
           currentParser = null;
         }
-        if (ret === constants5.ERROR.OK) {
+        if (ret === constants6.ERROR.OK) {
           return null;
         }
-        if (ret === constants5.ERROR.PAUSED || ret === constants5.ERROR.PAUSED_UPGRADE) {
+        if (ret === constants6.ERROR.PAUSED || ret === constants6.ERROR.PAUSED_UPGRADE) {
           this.paused = true;
           return null;
         }
@@ -17797,7 +17797,7 @@ var require_client_h1 = __commonJS({
           const len = new Uint8Array(llhttp.memory.buffer, ptr).indexOf(0);
           message = "Response does not match the HTTP/1.1 protocol (" + Buffer.from(llhttp.memory.buffer, ptr, len).toString() + ")";
         }
-        return new HTTPParserError(message, constants5.ERROR[ret], data);
+        return new HTTPParserError(message, constants6.ERROR[ret], data);
       }
       destroy() {
         assert2(this.ptr != null);
@@ -17977,7 +17977,7 @@ var require_client_h1 = __commonJS({
           socket[kBlocking] = false;
           client2[kResume]();
         }
-        return pause ? constants5.ERROR.PAUSED : 0;
+        return pause ? constants6.ERROR.PAUSED : 0;
       }
       onBody(buf) {
         const { client: client2, socket, statusCode, maxResponseSize } = this;
@@ -17999,7 +17999,7 @@ var require_client_h1 = __commonJS({
         }
         this.bytesRead += buf.length;
         if (request3.onData(buf) === false) {
-          return constants5.ERROR.PAUSED;
+          return constants6.ERROR.PAUSED;
         }
       }
       onMessageComplete() {
@@ -18035,13 +18035,13 @@ var require_client_h1 = __commonJS({
         if (socket[kWriting]) {
           assert2(client2[kRunning] === 0);
           util4.destroy(socket, new InformationalError("reset"));
-          return constants5.ERROR.PAUSED;
+          return constants6.ERROR.PAUSED;
         } else if (!shouldKeepAlive) {
           util4.destroy(socket, new InformationalError("reset"));
-          return constants5.ERROR.PAUSED;
+          return constants6.ERROR.PAUSED;
         } else if (socket[kReset] && client2[kRunning] === 0) {
           util4.destroy(socket, new InformationalError("reset"));
-          return constants5.ERROR.PAUSED;
+          return constants6.ERROR.PAUSED;
         } else if (client2[kPipelining] == null || client2[kPipelining] === 1) {
           setImmediate(() => client2[kResume]());
         } else {
@@ -31646,11 +31646,11 @@ var init_oidc_utils = __esm({
 });
 
 // node_modules/@actions/core/lib/summary.js
-var import_os, import_fs2, __awaiter3, access2, appendFile, writeFile11, SUMMARY_ENV_VAR, Summary, _summary;
+var import_os, import_fs3, __awaiter3, access3, appendFile, writeFile11, SUMMARY_ENV_VAR, Summary, _summary;
 var init_summary = __esm({
   "node_modules/@actions/core/lib/summary.js"() {
     import_os = require("os");
-    import_fs2 = require("fs");
+    import_fs3 = require("fs");
     __awaiter3 = function(thisArg, _arguments, P2, generator) {
       function adopt(value) {
         return value instanceof P2 ? value : new P2(function(resolve7) {
@@ -31678,7 +31678,7 @@ var init_summary = __esm({
         step((generator = generator.apply(thisArg, _arguments || [])).next());
       });
     };
-    ({ access: access2, appendFile, writeFile: writeFile11 } = import_fs2.promises);
+    ({ access: access3, appendFile, writeFile: writeFile11 } = import_fs3.promises);
     SUMMARY_ENV_VAR = "GITHUB_STEP_SUMMARY";
     Summary = class {
       constructor() {
@@ -31700,7 +31700,7 @@ var init_summary = __esm({
             throw new Error(`Unable to find environment variable for $${SUMMARY_ENV_VAR}. Check if your runtime environment supports job summaries.`);
           }
           try {
-            yield access2(pathFromEnv, import_fs2.constants.R_OK | import_fs2.constants.W_OK);
+            yield access3(pathFromEnv, import_fs3.constants.R_OK | import_fs3.constants.W_OK);
           } catch (_a3) {
             throw new Error(`Unable to access summary file: '${pathFromEnv}'. Check if the file has correct read/write permissions.`);
           }
@@ -65189,7 +65189,7 @@ var init_mappers = __esm({
 });
 
 // node_modules/@azure/storage-blob/dist/esm/generated/src/models/parameters.js
-var contentType, blobServiceProperties, accept, url, restype, comp, timeoutInSeconds, version2, requestId, accept1, comp1, comp2, prefix, marker, maxPageSize, include, keyInfo, comp3, restype1, body, comp4, contentLength, multipartContentType, comp5, where, restype2, metadata, access3, defaultEncryptionScope, preventEncryptionScopeOverride, leaseId, ifModifiedSince, ifUnmodifiedSince, comp6, comp7, containerAcl, comp8, deletedContainerName, deletedContainerVersion, comp9, sourceContainerName, sourceLeaseId, comp10, action, duration, proposedLeaseId, action1, leaseId1, action2, action3, breakPeriod, action4, proposedLeaseId1, include1, startFrom, accept2, endBefore, delimiter, snapshot, versionId, range2, rangeGetContentMD5, rangeGetContentCRC64, structuredBodyType, encryptionKey, encryptionKeySha256, encryptionAlgorithm, ifMatch, ifNoneMatch, ifTags, deleteSnapshots, blobDeleteType, accessTierIfModifiedSince, accessTierIfUnmodifiedSince, comp11, expiryOptions, expiresOn, blobCacheControl, blobContentType, blobContentMD5, blobContentEncoding, blobContentLanguage, blobContentDisposition, comp12, immutabilityPolicyExpiry, immutabilityPolicyMode, comp13, legalHold, encryptionScope, comp14, tier, rehydratePriority, sourceIfModifiedSince, sourceIfUnmodifiedSince, sourceIfMatch, sourceIfNoneMatch, sourceIfTags, copySource, blobTagsString, sealBlob, legalHold1, xMsRequiresSync, sourceContentMD5, copySourceAuthorization, copySourceTags, fileRequestIntent, comp15, copyActionAbortConstant, copyId, comp16, tier1, queryRequest, comp17, comp18, ifModifiedSince1, ifUnmodifiedSince1, ifMatch1, ifNoneMatch1, tags, transactionalContentMD5, transactionalContentCrc64, blobType, blobContentLength, blobSequenceNumber, contentType1, body1, accept3, comp19, pageWrite, ifSequenceNumberLessThanOrEqualTo, ifSequenceNumberLessThan, ifSequenceNumberEqualTo, structuredContentLength, pageWrite1, sourceUrl, sourceRange, sourceContentCrc64, range1, sourceEncryptionKey, sourceEncryptionKeySha256, sourceEncryptionAlgorithm, comp20, prevsnapshot, prevSnapshotUrl, sequenceNumberAction, comp21, blobType1, comp22, maxSize, appendPosition, sourceRange1, comp23, blobType2, copySourceBlobProperties, comp24, blockId, blocks, comp25, listType;
+var contentType, blobServiceProperties, accept, url, restype, comp, timeoutInSeconds, version2, requestId, accept1, comp1, comp2, prefix, marker, maxPageSize, include, keyInfo, comp3, restype1, body, comp4, contentLength, multipartContentType, comp5, where, restype2, metadata, access4, defaultEncryptionScope, preventEncryptionScopeOverride, leaseId, ifModifiedSince, ifUnmodifiedSince, comp6, comp7, containerAcl, comp8, deletedContainerName, deletedContainerVersion, comp9, sourceContainerName, sourceLeaseId, comp10, action, duration, proposedLeaseId, action1, leaseId1, action2, action3, breakPeriod, action4, proposedLeaseId1, include1, startFrom, accept2, endBefore, delimiter, snapshot, versionId, range2, rangeGetContentMD5, rangeGetContentCRC64, structuredBodyType, encryptionKey, encryptionKeySha256, encryptionAlgorithm, ifMatch, ifNoneMatch, ifTags, deleteSnapshots, blobDeleteType, accessTierIfModifiedSince, accessTierIfUnmodifiedSince, comp11, expiryOptions, expiresOn, blobCacheControl, blobContentType, blobContentMD5, blobContentEncoding, blobContentLanguage, blobContentDisposition, comp12, immutabilityPolicyExpiry, immutabilityPolicyMode, comp13, legalHold, encryptionScope, comp14, tier, rehydratePriority, sourceIfModifiedSince, sourceIfUnmodifiedSince, sourceIfMatch, sourceIfNoneMatch, sourceIfTags, copySource, blobTagsString, sealBlob, legalHold1, xMsRequiresSync, sourceContentMD5, copySourceAuthorization, copySourceTags, fileRequestIntent, comp15, copyActionAbortConstant, copyId, comp16, tier1, queryRequest, comp17, comp18, ifModifiedSince1, ifUnmodifiedSince1, ifMatch1, ifNoneMatch1, tags, transactionalContentMD5, transactionalContentCrc64, blobType, blobContentLength, blobSequenceNumber, contentType1, body1, accept3, comp19, pageWrite, ifSequenceNumberLessThanOrEqualTo, ifSequenceNumberLessThan, ifSequenceNumberEqualTo, structuredContentLength, pageWrite1, sourceUrl, sourceRange, sourceContentCrc64, range1, sourceEncryptionKey, sourceEncryptionKeySha256, sourceEncryptionAlgorithm, comp20, prevsnapshot, prevSnapshotUrl, sequenceNumberAction, comp21, blobType1, comp22, maxSize, appendPosition, sourceRange1, comp23, blobType2, copySourceBlobProperties, comp24, blockId, blocks, comp25, listType;
 var init_parameters = __esm({
   "node_modules/@azure/storage-blob/dist/esm/generated/src/models/parameters.js"() {
     init_mappers();
@@ -65485,7 +65485,7 @@ var init_parameters = __esm({
         }
       }
     };
-    access3 = {
+    access4 = {
       parameterPath: ["options", "access"],
       mapper: {
         serializedName: "x-ms-blob-public-access",
@@ -67493,7 +67493,7 @@ var init_container = __esm({
         requestId,
         accept1,
         metadata,
-        access3,
+        access4,
         defaultEncryptionScope,
         preventEncryptionScopeOverride
       ],
@@ -67640,7 +67640,7 @@ var init_container = __esm({
         accept,
         version2,
         requestId,
-        access3,
+        access4,
         leaseId,
         ifModifiedSince,
         ifUnmodifiedSince
@@ -80963,7 +80963,7 @@ var require_async = __commonJS({
 // node_modules/graceful-fs/polyfills.js
 var require_polyfills = __commonJS({
   "node_modules/graceful-fs/polyfills.js"(exports2, module2) {
-    var constants5 = require("constants");
+    var constants6 = require("constants");
     var origCwd = process.cwd;
     var cwd = null;
     var platform2 = process.env.GRACEFUL_FS_PLATFORM || process.platform;
@@ -80987,7 +80987,7 @@ var require_polyfills = __commonJS({
     var chdir;
     module2.exports = patch;
     function patch(fs37) {
-      if (constants5.hasOwnProperty("O_SYMLINK") && process.version.match(/^v0\.6\.[0-2]|^v0\.5\./)) {
+      if (constants6.hasOwnProperty("O_SYMLINK") && process.version.match(/^v0\.6\.[0-2]|^v0\.5\./)) {
         patchLchmod(fs37);
       }
       if (!fs37.lutimes) {
@@ -81089,7 +81089,7 @@ var require_polyfills = __commonJS({
         fs38.lchmod = function(path40, mode, callback) {
           fs38.open(
             path40,
-            constants5.O_WRONLY | constants5.O_SYMLINK,
+            constants6.O_WRONLY | constants6.O_SYMLINK,
             mode,
             function(err, fd) {
               if (err) {
@@ -81105,7 +81105,7 @@ var require_polyfills = __commonJS({
           );
         };
         fs38.lchmodSync = function(path40, mode) {
-          var fd = fs38.openSync(path40, constants5.O_WRONLY | constants5.O_SYMLINK, mode);
+          var fd = fs38.openSync(path40, constants6.O_WRONLY | constants6.O_SYMLINK, mode);
           var threw = true;
           var ret;
           try {
@@ -81125,9 +81125,9 @@ var require_polyfills = __commonJS({
         };
       }
       function patchLutimes(fs38) {
-        if (constants5.hasOwnProperty("O_SYMLINK") && fs38.futimes) {
+        if (constants6.hasOwnProperty("O_SYMLINK") && fs38.futimes) {
           fs38.lutimes = function(path40, at2, mt2, cb) {
-            fs38.open(path40, constants5.O_SYMLINK, function(er2, fd) {
+            fs38.open(path40, constants6.O_SYMLINK, function(er2, fd) {
               if (er2) {
                 if (cb) cb(er2);
                 return;
@@ -81140,7 +81140,7 @@ var require_polyfills = __commonJS({
             });
           };
           fs38.lutimesSync = function(path40, at2, mt2) {
-            var fd = fs38.openSync(path40, constants5.O_SYMLINK);
+            var fd = fs38.openSync(path40, constants6.O_SYMLINK);
             var ret;
             var threw = true;
             try {
@@ -99976,14 +99976,14 @@ var require_zip_archive_entry = __commonJS({
     var ArchiveEntry = require_archive_entry();
     var GeneralPurposeBit = require_general_purpose_bit();
     var UnixStat = require_unix_stat();
-    var constants5 = require_constants6();
+    var constants6 = require_constants6();
     var zipUtil = require_util12();
     var ZipArchiveEntry = module2.exports = function(name) {
       if (!(this instanceof ZipArchiveEntry)) {
         return new ZipArchiveEntry(name);
       }
       ArchiveEntry.call(this);
-      this.platform = constants5.PLATFORM_FAT;
+      this.platform = constants6.PLATFORM_FAT;
       this.method = -1;
       this.name = null;
       this.size = 0;
@@ -99991,7 +99991,7 @@ var require_zip_archive_entry = __commonJS({
       this.gpb = new GeneralPurposeBit();
       this.crc = 0;
       this.time = -1;
-      this.minver = constants5.MIN_VERSION_INITIAL;
+      this.minver = constants6.MIN_VERSION_INITIAL;
       this.mode = -1;
       this.extra = null;
       this.exattr = 0;
@@ -100018,7 +100018,7 @@ var require_zip_archive_entry = __commonJS({
       return this.exattr;
     };
     ZipArchiveEntry.prototype.getExtra = function() {
-      return this.extra !== null ? this.extra : constants5.EMPTY;
+      return this.extra !== null ? this.extra : constants6.EMPTY;
     };
     ZipArchiveEntry.prototype.getGeneralPurposeBit = function() {
       return this.gpb;
@@ -100051,7 +100051,7 @@ var require_zip_archive_entry = __commonJS({
       return this.time !== -1 ? this.time : 0;
     };
     ZipArchiveEntry.prototype.getUnixMode = function() {
-      return this.platform !== constants5.PLATFORM_UNIX ? 0 : this.getExternalAttributes() >> constants5.SHORT_SHIFT & constants5.SHORT_MASK;
+      return this.platform !== constants6.PLATFORM_UNIX ? 0 : this.getExternalAttributes() >> constants6.SHORT_SHIFT & constants6.SHORT_MASK;
     };
     ZipArchiveEntry.prototype.getVersionNeededToExtract = function() {
       return this.minver;
@@ -100121,12 +100121,12 @@ var require_zip_archive_entry = __commonJS({
       this.time = zipUtil.dateToDos(time3, forceLocalTime);
     };
     ZipArchiveEntry.prototype.setUnixMode = function(mode) {
-      mode |= this.isDirectory() ? constants5.S_IFDIR : constants5.S_IFREG;
+      mode |= this.isDirectory() ? constants6.S_IFDIR : constants6.S_IFREG;
       var extattr = 0;
-      extattr |= mode << constants5.SHORT_SHIFT | (this.isDirectory() ? constants5.S_DOS_D : constants5.S_DOS_A);
+      extattr |= mode << constants6.SHORT_SHIFT | (this.isDirectory() ? constants6.S_DOS_D : constants6.S_DOS_A);
       this.setExternalAttributes(extattr);
-      this.mode = mode & constants5.MODE_MASK;
-      this.platform = constants5.PLATFORM_UNIX;
+      this.mode = mode & constants6.MODE_MASK;
+      this.platform = constants6.PLATFORM_UNIX;
     };
     ZipArchiveEntry.prototype.setVersionNeededToExtract = function(minver) {
       this.minver = minver;
@@ -100138,7 +100138,7 @@ var require_zip_archive_entry = __commonJS({
       return (this.getUnixMode() & UnixStat.FILE_TYPE_FLAG) === UnixStat.LINK_FLAG;
     };
     ZipArchiveEntry.prototype.isZip64 = function() {
-      return this.csize > constants5.ZIP64_MAGIC || this.size > constants5.ZIP64_MAGIC;
+      return this.csize > constants6.ZIP64_MAGIC || this.size > constants6.ZIP64_MAGIC;
     };
   }
 });
@@ -100455,7 +100455,7 @@ var require_zip_archive_output_stream = __commonJS({
     var ArchiveOutputStream = require_archive_output_stream();
     var ZipArchiveEntry = require_zip_archive_entry();
     var GeneralPurposeBit = require_general_purpose_bit();
-    var constants5 = require_constants6();
+    var constants6 = require_constants6();
     var util4 = require_util13();
     var zipUtil = require_util12();
     var ZipArchiveOutputStream = module2.exports = function(options) {
@@ -100491,21 +100491,21 @@ var require_zip_archive_output_stream = __commonJS({
     };
     ZipArchiveOutputStream.prototype._appendBuffer = function(ae2, source, callback) {
       if (source.length === 0) {
-        ae2.setMethod(constants5.METHOD_STORED);
+        ae2.setMethod(constants6.METHOD_STORED);
       }
       var method = ae2.getMethod();
-      if (method === constants5.METHOD_STORED) {
+      if (method === constants6.METHOD_STORED) {
         ae2.setSize(source.length);
         ae2.setCompressedSize(source.length);
         ae2.setCrc(crc32.buf(source) >>> 0);
       }
       this._writeLocalFileHeader(ae2);
-      if (method === constants5.METHOD_STORED) {
+      if (method === constants6.METHOD_STORED) {
         this.write(source);
         this._afterAppend(ae2);
         callback(null, ae2);
         return;
-      } else if (method === constants5.METHOD_DEFLATED) {
+      } else if (method === constants6.METHOD_DEFLATED) {
         this._smartStream(ae2, callback).end(source);
         return;
       } else {
@@ -100515,7 +100515,7 @@ var require_zip_archive_output_stream = __commonJS({
     };
     ZipArchiveOutputStream.prototype._appendStream = function(ae2, source, callback) {
       ae2.getGeneralPurposeBit().useDataDescriptor(true);
-      ae2.setVersionNeededToExtract(constants5.MIN_VERSION_DATA_DESCRIPTOR);
+      ae2.setVersionNeededToExtract(constants6.MIN_VERSION_DATA_DESCRIPTOR);
       this._writeLocalFileHeader(ae2);
       var smart = this._smartStream(ae2, callback);
       source.once("error", function(err) {
@@ -100532,7 +100532,7 @@ var require_zip_archive_output_stream = __commonJS({
         o2.zlib = {};
       }
       if (typeof o2.zlib.level !== "number") {
-        o2.zlib.level = constants5.ZLIB_BEST_SPEED;
+        o2.zlib.level = constants6.ZLIB_BEST_SPEED;
       }
       o2.forceZip64 = !!o2.forceZip64;
       o2.forceLocalTime = !!o2.forceLocalTime;
@@ -100555,11 +100555,11 @@ var require_zip_archive_output_stream = __commonJS({
     };
     ZipArchiveOutputStream.prototype._normalizeEntry = function(ae2) {
       if (ae2.getMethod() === -1) {
-        ae2.setMethod(constants5.METHOD_DEFLATED);
+        ae2.setMethod(constants6.METHOD_DEFLATED);
       }
-      if (ae2.getMethod() === constants5.METHOD_DEFLATED) {
+      if (ae2.getMethod() === constants6.METHOD_DEFLATED) {
         ae2.getGeneralPurposeBit().useDataDescriptor(true);
-        ae2.setVersionNeededToExtract(constants5.MIN_VERSION_DATA_DESCRIPTOR);
+        ae2.setVersionNeededToExtract(constants6.MIN_VERSION_DATA_DESCRIPTOR);
       }
       if (ae2.getTime() === -1) {
         ae2.setTime(/* @__PURE__ */ new Date(), this._archive.forceLocalTime);
@@ -100571,7 +100571,7 @@ var require_zip_archive_output_stream = __commonJS({
       };
     };
     ZipArchiveOutputStream.prototype._smartStream = function(ae2, callback) {
-      var deflate = ae2.getMethod() === constants5.METHOD_DEFLATED;
+      var deflate = ae2.getMethod() === constants6.METHOD_DEFLATED;
       var process5 = deflate ? new DeflateCRC32Stream(this.options.zlib) : new CRC32Stream();
       var error4 = null;
       function handleStuff() {
@@ -100594,13 +100594,13 @@ var require_zip_archive_output_stream = __commonJS({
       var size = this._archive.centralLength;
       var offset = this._archive.centralOffset;
       if (this.isZip64()) {
-        records = constants5.ZIP64_MAGIC_SHORT;
-        size = constants5.ZIP64_MAGIC;
-        offset = constants5.ZIP64_MAGIC;
+        records = constants6.ZIP64_MAGIC_SHORT;
+        size = constants6.ZIP64_MAGIC;
+        offset = constants6.ZIP64_MAGIC;
       }
-      this.write(zipUtil.getLongBytes(constants5.SIG_EOCD));
-      this.write(constants5.SHORT_ZERO);
-      this.write(constants5.SHORT_ZERO);
+      this.write(zipUtil.getLongBytes(constants6.SIG_EOCD));
+      this.write(constants6.SHORT_ZERO);
+      this.write(constants6.SHORT_ZERO);
       this.write(zipUtil.getShortBytes(records));
       this.write(zipUtil.getShortBytes(records));
       this.write(zipUtil.getLongBytes(size));
@@ -100611,18 +100611,18 @@ var require_zip_archive_output_stream = __commonJS({
       this.write(comment);
     };
     ZipArchiveOutputStream.prototype._writeCentralDirectoryZip64 = function() {
-      this.write(zipUtil.getLongBytes(constants5.SIG_ZIP64_EOCD));
+      this.write(zipUtil.getLongBytes(constants6.SIG_ZIP64_EOCD));
       this.write(zipUtil.getEightBytes(44));
-      this.write(zipUtil.getShortBytes(constants5.MIN_VERSION_ZIP64));
-      this.write(zipUtil.getShortBytes(constants5.MIN_VERSION_ZIP64));
-      this.write(constants5.LONG_ZERO);
-      this.write(constants5.LONG_ZERO);
+      this.write(zipUtil.getShortBytes(constants6.MIN_VERSION_ZIP64));
+      this.write(zipUtil.getShortBytes(constants6.MIN_VERSION_ZIP64));
+      this.write(constants6.LONG_ZERO);
+      this.write(constants6.LONG_ZERO);
       this.write(zipUtil.getEightBytes(this._entries.length));
       this.write(zipUtil.getEightBytes(this._entries.length));
       this.write(zipUtil.getEightBytes(this._archive.centralLength));
       this.write(zipUtil.getEightBytes(this._archive.centralOffset));
-      this.write(zipUtil.getLongBytes(constants5.SIG_ZIP64_EOCD_LOC));
-      this.write(constants5.LONG_ZERO);
+      this.write(zipUtil.getLongBytes(constants6.SIG_ZIP64_EOCD_LOC));
+      this.write(constants6.LONG_ZERO);
       this.write(zipUtil.getEightBytes(this._archive.centralOffset + this._archive.centralLength));
       this.write(zipUtil.getLongBytes(1));
     };
@@ -100632,13 +100632,13 @@ var require_zip_archive_output_stream = __commonJS({
       var fileOffset = ae2._offsets.file;
       var size = ae2.getSize();
       var compressedSize = ae2.getCompressedSize();
-      if (ae2.isZip64() || fileOffset > constants5.ZIP64_MAGIC) {
-        size = constants5.ZIP64_MAGIC;
-        compressedSize = constants5.ZIP64_MAGIC;
-        fileOffset = constants5.ZIP64_MAGIC;
-        ae2.setVersionNeededToExtract(constants5.MIN_VERSION_ZIP64);
+      if (ae2.isZip64() || fileOffset > constants6.ZIP64_MAGIC) {
+        size = constants6.ZIP64_MAGIC;
+        compressedSize = constants6.ZIP64_MAGIC;
+        fileOffset = constants6.ZIP64_MAGIC;
+        ae2.setVersionNeededToExtract(constants6.MIN_VERSION_ZIP64);
         var extraBuf = Buffer.concat([
-          zipUtil.getShortBytes(constants5.ZIP64_EXTRA_ID),
+          zipUtil.getShortBytes(constants6.ZIP64_EXTRA_ID),
           zipUtil.getShortBytes(24),
           zipUtil.getEightBytes(ae2.getSize()),
           zipUtil.getEightBytes(ae2.getCompressedSize()),
@@ -100646,8 +100646,8 @@ var require_zip_archive_output_stream = __commonJS({
         ], 28);
         ae2.setExtra(extraBuf);
       }
-      this.write(zipUtil.getLongBytes(constants5.SIG_CFH));
-      this.write(zipUtil.getShortBytes(ae2.getPlatform() << 8 | constants5.VERSION_MADEBY));
+      this.write(zipUtil.getLongBytes(constants6.SIG_CFH));
+      this.write(zipUtil.getShortBytes(ae2.getPlatform() << 8 | constants6.VERSION_MADEBY));
       this.write(zipUtil.getShortBytes(ae2.getVersionNeededToExtract()));
       this.write(gpb.encode());
       this.write(zipUtil.getShortBytes(method));
@@ -100665,7 +100665,7 @@ var require_zip_archive_output_stream = __commonJS({
       this.write(zipUtil.getShortBytes(name.length));
       this.write(zipUtil.getShortBytes(extra.length));
       this.write(zipUtil.getShortBytes(comment.length));
-      this.write(constants5.SHORT_ZERO);
+      this.write(constants6.SHORT_ZERO);
       this.write(zipUtil.getShortBytes(ae2.getInternalAttributes()));
       this.write(zipUtil.getLongBytes(ae2.getExternalAttributes()));
       this.write(zipUtil.getLongBytes(fileOffset));
@@ -100674,7 +100674,7 @@ var require_zip_archive_output_stream = __commonJS({
       this.write(comment);
     };
     ZipArchiveOutputStream.prototype._writeDataDescriptor = function(ae2) {
-      this.write(zipUtil.getLongBytes(constants5.SIG_DD));
+      this.write(zipUtil.getLongBytes(constants6.SIG_DD));
       this.write(zipUtil.getLongBytes(ae2.getCrc()));
       if (ae2.isZip64()) {
         this.write(zipUtil.getEightBytes(ae2.getCompressedSize()));
@@ -100691,22 +100691,22 @@ var require_zip_archive_output_stream = __commonJS({
       var extra = ae2.getLocalFileDataExtra();
       if (ae2.isZip64()) {
         gpb.useDataDescriptor(true);
-        ae2.setVersionNeededToExtract(constants5.MIN_VERSION_ZIP64);
+        ae2.setVersionNeededToExtract(constants6.MIN_VERSION_ZIP64);
       }
       if (gpb.usesUTF8ForNames()) {
         name = Buffer.from(name);
       }
       ae2._offsets.file = this.offset;
-      this.write(zipUtil.getLongBytes(constants5.SIG_LFH));
+      this.write(zipUtil.getLongBytes(constants6.SIG_LFH));
       this.write(zipUtil.getShortBytes(ae2.getVersionNeededToExtract()));
       this.write(gpb.encode());
       this.write(zipUtil.getShortBytes(method));
       this.write(zipUtil.getLongBytes(ae2.getTimeDos()));
       ae2._offsets.data = this.offset;
       if (gpb.usesDataDescriptor()) {
-        this.write(constants5.LONG_ZERO);
-        this.write(constants5.LONG_ZERO);
-        this.write(constants5.LONG_ZERO);
+        this.write(constants6.LONG_ZERO);
+        this.write(constants6.LONG_ZERO);
+        this.write(constants6.LONG_ZERO);
       } else {
         this.write(zipUtil.getLongBytes(ae2.getCrc()));
         this.write(zipUtil.getLongBytes(ae2.getCompressedSize()));
@@ -100722,7 +100722,7 @@ var require_zip_archive_output_stream = __commonJS({
       return this._archive.comment !== null ? this._archive.comment : "";
     };
     ZipArchiveOutputStream.prototype.isZip64 = function() {
-      return this._archive.forceZip64 || this._entries.length > constants5.ZIP64_MAGIC_SHORT || this._archive.centralLength > constants5.ZIP64_MAGIC || this._archive.centralOffset > constants5.ZIP64_MAGIC;
+      return this._archive.forceZip64 || this._entries.length > constants6.ZIP64_MAGIC_SHORT || this._archive.centralLength > constants6.ZIP64_MAGIC || this._archive.centralOffset > constants6.ZIP64_MAGIC;
     };
     ZipArchiveOutputStream.prototype.setComment = function(comment) {
       this._archive.comment = comment;
@@ -103052,7 +103052,7 @@ var require_extract = __commonJS({
 // node_modules/tar-stream/constants.js
 var require_constants7 = __commonJS({
   "node_modules/tar-stream/constants.js"(exports2, module2) {
-    var constants5 = {
+    var constants6 = {
       // just for envs without fs
       S_IFMT: 61440,
       S_IFDIR: 16384,
@@ -103062,9 +103062,9 @@ var require_constants7 = __commonJS({
       S_IFLNK: 40960
     };
     try {
-      module2.exports = require("fs").constants || constants5;
+      module2.exports = require("fs").constants || constants6;
     } catch {
-      module2.exports = constants5;
+      module2.exports = constants6;
     }
   }
 });
@@ -103074,7 +103074,7 @@ var require_pack = __commonJS({
   "node_modules/tar-stream/pack.js"(exports2, module2) {
     var { Readable: Readable9, Writable, getStreamError } = require_streamx();
     var b4a = require_b4a();
-    var constants5 = require_constants7();
+    var constants6 = require_constants7();
     var headers = require_headers2();
     var DMODE = 493;
     var FMODE = 420;
@@ -103277,16 +103277,16 @@ var require_pack = __commonJS({
       return new Pack(opts);
     };
     function modeToType(mode) {
-      switch (mode & constants5.S_IFMT) {
-        case constants5.S_IFBLK:
+      switch (mode & constants6.S_IFMT) {
+        case constants6.S_IFBLK:
           return "block-device";
-        case constants5.S_IFCHR:
+        case constants6.S_IFCHR:
           return "character-device";
-        case constants5.S_IFDIR:
+        case constants6.S_IFDIR:
           return "directory";
-        case constants5.S_IFIFO:
+        case constants6.S_IFIFO:
           return "fifo";
-        case constants5.S_IFLNK:
+        case constants6.S_IFLNK:
           return "symlink";
       }
       return "file";
@@ -104155,10 +104155,10 @@ var init_upload_artifact = __esm({
 });
 
 // node_modules/@actions/github/lib/context.js
-var import_fs3, import_os4, Context;
+var import_fs4, import_os4, Context;
 var init_context = __esm({
   "node_modules/@actions/github/lib/context.js"() {
-    import_fs3 = require("fs");
+    import_fs4 = require("fs");
     import_os4 = require("os");
     Context = class {
       /**
@@ -104168,8 +104168,8 @@ var init_context = __esm({
         var _a3, _b, _c;
         this.payload = {};
         if (process.env.GITHUB_EVENT_PATH) {
-          if ((0, import_fs3.existsSync)(process.env.GITHUB_EVENT_PATH)) {
-            this.payload = JSON.parse((0, import_fs3.readFileSync)(process.env.GITHUB_EVENT_PATH, { encoding: "utf8" }));
+          if ((0, import_fs4.existsSync)(process.env.GITHUB_EVENT_PATH)) {
+            this.payload = JSON.parse((0, import_fs4.readFileSync)(process.env.GITHUB_EVENT_PATH, { encoding: "utf8" }));
           } else {
             const path40 = process.env.GITHUB_EVENT_PATH;
             process.stdout.write(`GITHUB_EVENT_PATH ${path40} does not exist${import_os4.EOL}`);
@@ -130524,7 +130524,6 @@ function prepareGitLabModelSandbox(input) {
     throw new Error("gitlab_model_sandbox_unavailable");
   const workspace = (0, import_node_path.join)(root, "workspace");
   const temp = (0, import_node_path.join)(root, "tmp");
-  const cwd = input.cwd === workspace ? checkedDirectory(workspace, root) : checkedDirectory(input.cwd, workspace);
   const home = input.environment.HOME;
   if (!home) throw new Error("gitlab_model_sandbox_unavailable");
   const realHome = checkedDirectory(home, temp);
@@ -130532,6 +130531,7 @@ function prepareGitLabModelSandbox(input) {
   const homeMount = (0, import_node_path.basename)(parent).startsWith("reviewrouter-ocr-run-") ? checkedDirectory(parent, temp) : realHome;
   if (!((0, import_node_path.basename)(homeMount).startsWith("reviewrouter-reviewer-") || (0, import_node_path.basename)(homeMount).startsWith("reviewrouter-ocr-run-")))
     throw new Error("gitlab_model_sandbox_unavailable");
+  const cwd = input.cwd === workspace ? checkedDirectory(workspace, root) : (0, import_node_path.basename)(homeMount).startsWith("reviewrouter-ocr-run-") && (input.cwd === homeMount || inside(input.cwd, homeMount)) ? input.cwd === homeMount ? homeMount : checkedDirectory(input.cwd, homeMount) : checkedDirectory(input.cwd, workspace);
   const mounts = [
     { path: checkedDirectory(workspace, root), readonly: false },
     { path: homeMount, readonly: false }
@@ -130724,6 +130724,7 @@ var CODEX_OPENROUTER_CONFIGURATION = Object.freeze([
 // src/codex-oauth/codex-cli.ts
 var import_child_process3 = require("child_process");
 var fs5 = __toESM(require("fs/promises"));
+var import_fs = require("fs");
 var os2 = __toESM(require("os"));
 var path4 = __toESM(require("path"));
 
@@ -131027,6 +131028,7 @@ async function readTrustedPreinstalledBinary(binaryPath) {
     const info3 = await fs5.stat(binaryPath);
     if (!info3.isFile() || info3.uid !== 0 || (info3.mode & 18) !== 0)
       return null;
+    await fs5.access(binaryPath, import_fs.constants.X_OK);
     return await fs5.readFile(binaryPath);
   } catch {
     return null;
@@ -165903,7 +165905,7 @@ var import_os5 = require("os");
 
 // src/control-plane/generated/review-action-v2/usage-producer-v1.ts
 var import_crypto25 = require("crypto");
-var import_fs = require("fs");
+var import_fs2 = require("fs");
 var import_path2 = require("path");
 
 // src/control-plane/generated/review-action-v2/usage-price-v1.ts
@@ -166203,7 +166205,7 @@ var UsageDelivery = class _UsageDelivery {
     ].every((v2) => typeof v2 === "string" && v2.length > 0)) {
       throw new Error("usage_grant_invalid");
     }
-    const directory = (0, import_fs.mkdtempSync)(
+    const directory = (0, import_fs2.mkdtempSync)(
       (0, import_path2.join)(options.temporaryDirectory, "reviewrouter-usage-")
     );
     return new _UsageDelivery(
@@ -166379,32 +166381,32 @@ var UsageDelivery = class _UsageDelivery {
     if (Buffer.byteLength(factBytes) > (this.options.maxSpoolBytes ?? 4 * 1024 * 1024) || Buffer.byteLength(bytes2) > (this.options.maxSpoolBytes ?? 4 * 1024 * 1024) + 2048)
       throw new Error("usage_spool_overflow");
     const temporary = `${this.artifactPath}.new`;
-    const fd = (0, import_fs.openSync)(temporary, "wx", 384);
+    const fd = (0, import_fs2.openSync)(temporary, "wx", 384);
     try {
-      (0, import_fs.writeFileSync)(fd, bytes2);
-      (0, import_fs.fsyncSync)(fd);
+      (0, import_fs2.writeFileSync)(fd, bytes2);
+      (0, import_fs2.fsyncSync)(fd);
     } catch (error4) {
       try {
-        (0, import_fs.unlinkSync)(temporary);
+        (0, import_fs2.unlinkSync)(temporary);
       } catch {
       }
       throw error4;
     } finally {
-      (0, import_fs.closeSync)(fd);
+      (0, import_fs2.closeSync)(fd);
     }
     try {
-      (0, import_fs.renameSync)(temporary, this.artifactPath);
+      (0, import_fs2.renameSync)(temporary, this.artifactPath);
     } catch (error4) {
-      (0, import_fs.unlinkSync)(temporary);
+      (0, import_fs2.unlinkSync)(temporary);
       throw error4;
     }
-    const directoryFd = (0, import_fs.openSync)((0, import_path2.join)(this.artifactPath, ".."), "r");
+    const directoryFd = (0, import_fs2.openSync)((0, import_path2.join)(this.artifactPath, ".."), "r");
     try {
-      (0, import_fs.fsyncSync)(directoryFd);
+      (0, import_fs2.fsyncSync)(directoryFd);
     } catch {
       throw new Error("usage_spool_durability_unknown");
     } finally {
-      (0, import_fs.closeSync)(directoryFd);
+      (0, import_fs2.closeSync)(directoryFd);
     }
   }
   async deliver() {
@@ -215303,6 +215305,7 @@ var ReviewActionV2ControlPlaneAdapter = class _ReviewActionV2ControlPlaneAdapter
     return authorization;
   }
   async renewAuthorization(input) {
+    const requestStartedAt = performance.now();
     let response;
     try {
       response = this.renewalOverride ? await this.renewalOverride(input) : await this.client.executeWithMetadata(
@@ -215343,7 +215346,7 @@ var ReviewActionV2ControlPlaneAdapter = class _ReviewActionV2ControlPlaneAdapter
       response.serverTime,
       "renewed_server_time"
     );
-    const validForMsAtResponse = Date.parse(expiresAt) - Date.parse(serverTime);
+    const validForMsAtResponse = Date.parse(expiresAt) - Date.parse(serverTime) - Math.ceil(performance.now() - requestStartedAt);
     if (!Number.isSafeInteger(validForMsAtResponse) || validForMsAtResponse < 1) {
       throw new Error("review_action_v2_authorization_renew_expiry_invalid");
     }
@@ -252961,7 +252964,7 @@ function safeTerminalOutcomeError(error4) {
 
 // src/control-plane/review-action-v2-contract.ts
 var import_crypto58 = require("crypto");
-var import_fs4 = require("fs");
+var import_fs5 = require("fs");
 var import_path9 = __toESM(require("path"));
 var HANDOFF_MANIFEST_FILE = "handoff-manifest.json";
 var SHA_PATTERN = /^[a-f0-9]{40}$/;
@@ -252983,10 +252986,10 @@ function resolveReviewActionV2Activation(input = {}) {
 }
 function verifyReviewActionV2Handoff(generatedRoot) {
   const handoffPath = import_path9.default.join(generatedRoot, HANDOFF_MANIFEST_FILE);
-  if (!(0, import_fs4.existsSync)(handoffPath) || !(0, import_fs4.lstatSync)(handoffPath).isFile()) {
+  if (!(0, import_fs5.existsSync)(handoffPath) || !(0, import_fs5.lstatSync)(handoffPath).isFile()) {
     throw new Error("review_action_v2_handoff_manifest_missing");
   }
-  const raw = (0, import_fs4.readFileSync)(handoffPath, "utf8");
+  const raw = (0, import_fs5.readFileSync)(handoffPath, "utf8");
   const value = parseCanonicalObject2(raw);
   assertExactKeys(value, [
     "canonicalizerDigest",
@@ -253019,7 +253022,7 @@ function verifyReviewActionV2Handoff(generatedRoot) {
   }
   for (const file of actualFiles) {
     const expectedDigest = value.generatedFileDigests[file];
-    if (typeof expectedDigest !== "string" || !DIGEST_PATTERN.test(expectedDigest) || sha25618((0, import_fs4.readFileSync)(import_path9.default.join(generatedRoot, ...file.split("/")))) !== expectedDigest) {
+    if (typeof expectedDigest !== "string" || !DIGEST_PATTERN.test(expectedDigest) || sha25618((0, import_fs5.readFileSync)(import_path9.default.join(generatedRoot, ...file.split("/")))) !== expectedDigest) {
       throw new Error("review_action_v2_handoff_file_digest_mismatch");
     }
   }
@@ -253037,14 +253040,14 @@ function locateGeneratedContractRoot() {
     import_path9.default.join(__dirname, "generated/review-action-v2"),
     import_path9.default.resolve(__dirname, "../src/control-plane/generated/review-action-v2")
   ];
-  const root = candidates.find((candidate) => (0, import_fs4.existsSync)(candidate));
+  const root = candidates.find((candidate) => (0, import_fs5.existsSync)(candidate));
   if (!root) throw new Error("review_action_v2_generated_contract_missing");
   return root;
 }
 function listRegularFiles(root, relative5 = "") {
   const directory = import_path9.default.join(root, ...relative5.split("/").filter(Boolean));
   const files = [];
-  for (const entry of (0, import_fs4.readdirSync)(directory, { withFileTypes: true })) {
+  for (const entry of (0, import_fs5.readdirSync)(directory, { withFileTypes: true })) {
     const entryRelative = relative5 ? `${relative5}/${entry.name}` : entry.name;
     if (entry.isSymbolicLink()) {
       throw new Error("review_action_v2_handoff_symlink_forbidden");

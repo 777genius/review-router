@@ -1,5 +1,6 @@
 import { spawn } from 'child_process';
 import * as fs from 'fs/promises';
+import { constants } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import {
@@ -179,6 +180,7 @@ async function readTrustedPreinstalledBinary(
     const info = await fs.stat(binaryPath);
     if (!info.isFile() || info.uid !== 0 || (info.mode & 0o022) !== 0)
       return null;
+    await fs.access(binaryPath, constants.X_OK);
     return await fs.readFile(binaryPath);
   } catch {
     return null;

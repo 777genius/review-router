@@ -58,6 +58,10 @@ const onRootLinux =
           return binaryPath;
         },
         async () => {
+          await chmod(binaryPath, 0o444);
+          return binaryPath;
+        },
+        async () => {
           await chmod(binaryPath, 0o555);
           const link = join(root, 'link');
           await symlink(binaryPath, link);

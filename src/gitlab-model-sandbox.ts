@@ -71,10 +71,6 @@ export function prepareGitLabModelSandbox(input: Command): Command {
     throw new Error('gitlab_model_sandbox_unavailable');
   const workspace = join(root, 'workspace');
   const temp = join(root, 'tmp');
-  const cwd =
-    input.cwd === workspace
-      ? checkedDirectory(workspace, root)
-      : checkedDirectory(input.cwd, workspace);
   const home = input.environment.HOME;
   if (!home) throw new Error('gitlab_model_sandbox_unavailable');
   const realHome = checkedDirectory(home, temp);
@@ -91,6 +87,15 @@ export function prepareGitLabModelSandbox(input: Command): Command {
     )
   )
     throw new Error('gitlab_model_sandbox_unavailable');
+  const cwd =
+    input.cwd === workspace
+      ? checkedDirectory(workspace, root)
+      : basename(homeMount).startsWith('reviewrouter-ocr-run-') &&
+          (input.cwd === homeMount || inside(input.cwd, homeMount))
+        ? input.cwd === homeMount
+          ? homeMount
+          : checkedDirectory(input.cwd, homeMount)
+        : checkedDirectory(input.cwd, workspace);
   const mounts: Array<{ path: string; readonly: boolean }> = [
     { path: checkedDirectory(workspace, root), readonly: false },
     { path: homeMount, readonly: false },

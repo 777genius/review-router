@@ -118,6 +118,28 @@ describe('GitLab model sandbox planning', () => {
         expect(() =>
           prepareGitLabModelSandbox({ ...command, cwd: '/tmp' })
         ).toThrow();
+        const ocrRun = join(temp, 'reviewrouter-ocr-run-test');
+        const ocrHome = join(ocrRun, 'home');
+        const ocrSubdir = join(ocrRun, 'work');
+        mkdirSync(ocrHome, { recursive: true });
+        mkdirSync(ocrSubdir);
+        const ocr = {
+          ...command,
+          cwd: ocrRun,
+          environment: { HOME: ocrHome },
+        };
+        expect(prepareGitLabModelSandbox(ocr).args).toEqual(
+          expect.arrayContaining(['--bind', ocrRun, '--chdir', ocrRun])
+        );
+        expect(prepareGitLabModelSandbox({ ...ocr, cwd: ocrSubdir }).cwd).toBe(
+          ocrSubdir
+        );
+        expect(() => prepareGitLabModelSandbox({ ...ocr, cwd: temp })).toThrow();
+        const ocrLink = join(ocrRun, 'link');
+        symlinkSync(workspace, ocrLink);
+        expect(() =>
+          prepareGitLabModelSandbox({ ...ocr, cwd: ocrLink })
+        ).toThrow();
         expect(() =>
           prepareGitLabModelSandbox({ ...command, environment: { HOME: temp } })
         ).toThrow();

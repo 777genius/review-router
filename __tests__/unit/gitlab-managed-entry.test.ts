@@ -35,6 +35,11 @@ const payload = {
   receipt: { authorizationToken: 'scoped' },
   runtimeConfig: {},
 };
+async function probe(f: ReturnType<typeof fixture>) {
+  f.message({ type: 'sandbox-probe' });
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(f.send).toHaveBeenCalledWith({ type: 'sandbox-ready', version: 1 });
+}
 
 describe('GitLab managed engine IPC', () => {
   (process.platform === 'linux' ? it : it.skip)(
@@ -115,7 +120,8 @@ describe('GitLab managed engine IPC', () => {
       expect(response.result.authorizationToken).toBe('new-scoped');
       return { outcome: 'completed' };
     });
-    startGitLabManagedEntry(f.port, run as never);
+    startGitLabManagedEntry(f.port, run as never, async () => {});
+    await probe(f);
     f.message({ type: 'start', payload });
     await new Promise((resolve) => setImmediate(resolve));
     expect(f.send).toHaveBeenCalledWith(
@@ -143,10 +149,11 @@ describe('GitLab managed engine IPC', () => {
       result: { outcome: 'completed' },
     });
   });
-  it('rejects unexpected startup fields without running the engine', () => {
+  it('rejects unexpected startup fields without running the engine', async () => {
     const f = fixture(),
       run = jest.fn();
-    startGitLabManagedEntry(f.port, run as never);
+    startGitLabManagedEntry(f.port, run as never, async () => {});
+    await probe(f);
     f.message({ type: 'start', payload: { ...payload, jobToken: 'secret' } });
     expect(run).not.toHaveBeenCalled();
     expect(f.send).toHaveBeenCalledWith({
@@ -154,9 +161,9 @@ describe('GitLab managed engine IPC', () => {
       code: 'gitlab_review_runtime_input_invalid',
     });
   });
-  it('rejects a protected start until sandbox verification succeeds', () => {
+  it('rejects a start without a verified sandbox even when no root is set', () => {
     const previous = process.env.REVIEWROUTER_GITLAB_SANDBOX_ROOT;
-    process.env.REVIEWROUTER_GITLAB_SANDBOX_ROOT = '/tmp/invalid';
+    delete process.env.REVIEWROUTER_GITLAB_SANDBOX_ROOT;
     try {
       const f = fixture(),
         run = jest.fn();
@@ -173,6 +180,24 @@ describe('GitLab managed engine IPC', () => {
       else process.env.REVIEWROUTER_GITLAB_SANDBOX_ROOT = previous;
     }
   });
+  it('allows a failed probe to be retried while rejecting concurrent probes', async () => {
+    const f = fixture();
+    const verify = jest
+      .fn()
+      .mockRejectedValueOnce(new Error('unavailable'))
+      .mockResolvedValueOnce(undefined);
+    startGitLabManagedEntry(f.port, jest.fn() as never, verify);
+    f.message({ type: 'sandbox-probe' });
+    f.message({ type: 'sandbox-probe' });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(verify).toHaveBeenCalledTimes(1);
+    expect(f.send).toHaveBeenCalledWith({
+      type: 'error',
+      code: 'gitlab_model_sandbox_unavailable',
+    });
+    await probe(f);
+    expect(verify).toHaveBeenCalledTimes(2);
+  });
   it('cancels outstanding work when the trusted parent disconnects', async () => {
     const f = fixture();
     const run = jest
@@ -185,7 +210,8 @@ describe('GitLab managed engine IPC', () => {
             )
           )
       );
-    startGitLabManagedEntry(f.port, run as never);
+    startGitLabManagedEntry(f.port, run as never, async () => {});
+    await probe(f);
     f.message({ type: 'start', payload });
     f.disconnect();
     await new Promise((resolve) => setImmediate(resolve));

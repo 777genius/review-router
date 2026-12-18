@@ -15,7 +15,8 @@ type MessagePort = {
 /** An unprivileged engine exchanges only scoped run capabilities with its trusted parent. */
 export function startGitLabManagedEntry(
   port: MessagePort,
-  run: typeof runGitLabAccountGatewayRuntime = runGitLabAccountGatewayRuntime
+  run: typeof runGitLabAccountGatewayRuntime = runGitLabAccountGatewayRuntime,
+  verifySandbox: typeof verifyGitLabModelSandbox = verifyGitLabModelSandbox
 ): void {
   const abort = new AbortController();
   const pending = new Map<
@@ -44,8 +45,9 @@ export function startGitLabManagedEntry(
     if (!started && message.type === 'sandbox-probe') {
       if (probing || sandboxReady) return;
       probing = true;
-      void verifyGitLabModelSandbox().then(
+      void verifySandbox().then(
         () => {
+          probing = false;
           sandboxReady = true;
           try {
             port.send({ type: 'sandbox-ready', version: 1 });
@@ -54,6 +56,7 @@ export function startGitLabManagedEntry(
           }
         },
         () => {
+          probing = false;
           try {
             port.send({
               type: 'error',
@@ -67,10 +70,7 @@ export function startGitLabManagedEntry(
       return;
     }
     if (!started && message.type === 'start') {
-      if (
-        process.env.REVIEWROUTER_GITLAB_SANDBOX_ROOT !== undefined &&
-        !sandboxReady
-      ) {
+      if (!sandboxReady) {
         port.send({ type: 'error', code: 'gitlab_model_sandbox_unavailable' });
         return;
       }

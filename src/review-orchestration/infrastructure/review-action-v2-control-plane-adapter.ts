@@ -175,6 +175,7 @@ export class ReviewActionV2ControlPlaneAdapter
   async renewAuthorization(
     input: Parameters<ReviewActionV2ControlPlanePort['renewAuthorization']>[0]
   ): ReturnType<ReviewActionV2ControlPlanePort['renewAuthorization']> {
+    const requestStartedAt = performance.now();
     let response;
     try {
       response = this.renewalOverride
@@ -220,7 +221,12 @@ export class ReviewActionV2ControlPlaneAdapter
       response.serverTime,
       'renewed_server_time'
     );
-    const validForMsAtResponse = Date.parse(expiresAt) - Date.parse(serverTime);
+    // Conservatively include request, relay and retry time: serverTime is not
+    // necessarily the instant at which this process received the response.
+    const validForMsAtResponse =
+      Date.parse(expiresAt) -
+      Date.parse(serverTime) -
+      Math.ceil(performance.now() - requestStartedAt);
     if (
       !Number.isSafeInteger(validForMsAtResponse) ||
       validForMsAtResponse < 1

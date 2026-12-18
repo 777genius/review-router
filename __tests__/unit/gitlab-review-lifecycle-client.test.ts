@@ -121,6 +121,21 @@ describe('GitLab review lifecycle inventory', () => {
     });
     expect((await closed.loadForPrompt(5, head)).inventory.targets).toEqual([]);
   });
+  it('does not mark a bot-only non-resolvable discussion as a human reply', async () => {
+    const inventory = createGitLabReviewLifecycleInventory({
+      apiUrl: 'https://reviewrouter.example',
+      authorization: () => auth as never,
+      fetchImpl: jest.fn().mockResolvedValue(
+        Response.json(response([{ ...thread, resolvable: false }]))
+      ),
+    });
+    const result = await inventory.loadForPrompt(5, head);
+    expect(result.inventory.targets[0]).toMatchObject({
+      disposition: 'active',
+      viewerCanResolve: false,
+    });
+    expect(result.promptTargets[0]?.hasHumanReply).toBe(false);
+  });
   it('does not trust stale inline positions from an earlier MR head', async () => {
     const inventory = createGitLabReviewLifecycleInventory({
       apiUrl: 'https://reviewrouter.example',
@@ -139,7 +154,7 @@ describe('GitLab review lifecycle inventory', () => {
         ),
     });
     const result = await inventory.loadForPrompt(5, head);
-    expect(result.inventory.targets[0]?.disposition).toBe('human_reply');
+    expect(result.inventory.targets[0]?.disposition).toBe('active');
     expect(result.revalidationTargets[0]?.trusted).toBe(false);
     expect(result.promptTargets[0]?.viewerCanResolve).toBe(false);
   });

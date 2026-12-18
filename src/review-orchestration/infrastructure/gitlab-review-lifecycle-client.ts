@@ -203,8 +203,6 @@ export function createGitLabReviewLifecycleInventory(input: {
       )
         warnings.push('gitlab_review_position_unavailable');
       const parentEdited = thread.parentUpdatedAt !== thread.parentCreatedAt;
-      const manual =
-        thread.hasHumanReply || !positionUsable || !thread.resolvable;
       const prompt: LifecycleTarget = {
         targetId: thread.targetId,
         threadId: thread.threadId,
@@ -269,7 +267,7 @@ export function createGitLabReviewLifecycleInventory(input: {
         parentCommentUpdatedAt: thread.parentUpdatedAt,
         threadCommentCount: thread.threadCommentCount,
         threadStateHash: thread.threadStateHash,
-        disposition: manual
+        disposition: thread.hasHumanReply
           ? LifecycleTargetDisposition.HumanReply
           : LifecycleTargetDisposition.Active,
         viewerCanResolve: prompt.viewerCanResolve,

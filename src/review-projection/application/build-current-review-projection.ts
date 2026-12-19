@@ -89,6 +89,8 @@ export interface BuildCurrentReviewProjectionCommand {
   readonly providerQuota?: ProviderQuota;
   readonly providerQuotaSkippedReviewers?: readonly ProviderQuotaSkippedReviewer[];
   readonly providerFailure?: ProviderFailureNotice;
+  /** Requested models of finding reviewers whose results were accepted. */
+  readonly reviewerModels?: readonly string[];
   readonly revisionFiles: readonly RevisionFile[];
   readonly diff: string;
   readonly failOnSeverity?: FindingSeverity;
@@ -279,6 +281,9 @@ export class BuildCurrentReviewProjection {
         providerQuota: command.providerQuota,
         providerQuotaSkippedReviewers: command.providerQuotaSkippedReviewers,
         providerFailure: command.providerFailure,
+        ...(command.reviewerModels
+          ? { reviewerModels: command.reviewerModels }
+          : {}),
         occurrences,
         lifecycle: { targets: inventory.targets, facts: lifecycleFacts },
         revisionFiles: command.revisionFiles,

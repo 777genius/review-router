@@ -1251,8 +1251,8 @@ describe('accepted companion confirmations', () => {
         'incomplete'
       );
       if (verificationEnabled)
-        expect(result.envelope.publishing.summary.body).toContain(
-          '0 unverified'
+        expect(result.envelope.publishing.summary.body).not.toMatch(
+          /\*\*Verification:\*\*[^\n]*\b0 /
         );
     }
   );
@@ -1280,7 +1280,9 @@ describe('accepted companion confirmations', () => {
       targetId: unknown.targetId,
       confirmationState: 'unverified',
     });
-    expect(result.envelope.publishing.summary.body).toContain('1 unverified');
+    expect(result.envelope.publishing.summary.body).toContain(
+      '1 previous issue not verified'
+    );
     expect(result.envelope.publishing.summary.allClear).toBe(false);
     expect(result.envelope.publishing.check.title).toContain('incomplete');
     expect(
@@ -1480,7 +1482,12 @@ describe('accepted companion confirmations', () => {
         fixesVerified: 0,
         unverified: 0,
       });
-      expect(result.envelope.publishing.summary.body).toContain('0 unverified');
+      expect(result.envelope.publishing.summary.body).toContain(
+        '**Verification:** 1 previous issue still open'
+      );
+      expect(result.envelope.publishing.summary.body).not.toContain(
+        'not verified'
+      );
     }
   });
 

@@ -511,6 +511,24 @@ class ProductionReviewProjectionCommandFactory implements ReviewProjectionComman
 
     const providerQuota = this.input.providerQuota?.();
     const providerFailure = this.input.providerFailure?.();
+    const reviewerModels = Object.freeze(
+      [
+        ...new Set(
+          assignments
+            .filter(
+              (assignment) =>
+                assignment.taskKind === 'finding_discovery' &&
+                evidence.has(assignment.workSlotId)
+            )
+            .flatMap((assignment) => {
+              const model = this.input.reviewerModels?.get(
+                assignment.providerVoteIdentityHash ?? ''
+              );
+              return model ? [model] : [];
+            })
+        ),
+      ].sort(compareCodeUnits)
+    );
     return Object.freeze({
       projectionPolicyVersion: this.input.lifecycleVerification
         ? 'review-projection-policy.v7-lifecycle-verification'
@@ -545,6 +563,7 @@ class ProductionReviewProjectionCommandFactory implements ReviewProjectionComman
           }
         : {}),
       ...(providerFailure ? { providerFailure } : {}),
+      ...(reviewerModels.length ? { reviewerModels } : {}),
       currentFindings: Object.freeze(
         findings.sort((left, right) =>
           compareCodeUnits(left.sourceFindingId, right.sourceFindingId)

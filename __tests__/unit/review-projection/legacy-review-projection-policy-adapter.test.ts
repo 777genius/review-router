@@ -213,9 +213,10 @@ describe('LegacyReviewProjectionPolicyAdapter', () => {
         message:
           'The inverted condition fulfills orders even when payment failed.',
       });
-      const patch = ['@@ -0,0 +1,4 @@', ...lines.map((line) => `+${line}`)].join(
-        '\n'
-      );
+      const patch = [
+        '@@ -0,0 +1,4 @@',
+        ...lines.map((line) => `+${line}`),
+      ].join('\n');
       const selected = await adapter.selectCurrent({
         findings: [finding],
         revisionFiles: [{ ...revisionFile(), patch }],
@@ -295,17 +296,20 @@ describe('LegacyReviewProjectionPolicyAdapter', () => {
     const presented = await guarded.projectPresentation(query);
     expect(presented.placements[0]).toMatchObject({
       kind: FindingPlacementKind.Summary,
-      reason: 'insufficient independent reviewer agreement for inline publication',
+      reason:
+        'insufficient independent reviewer agreement for inline publication',
     });
     expect(presented.summaryBody).toContain('**Reviewer agreement:** 1');
     expect(presented.summaryBody).toContain('Runtime crash on valid request');
     expect(presented.checkSummary).toBe(presented.summaryBody);
-    expect(guarded.evaluateMergeGate({
-      failOnSeverity: FindingSeverity.Major,
-      occurrences: [singleOccurrence],
-      coverage: query.coverage,
-      lifecycleInventoryComplete: true,
-    }).conclusion).toBe('fail');
+    expect(
+      guarded.evaluateMergeGate({
+        failOnSeverity: FindingSeverity.Major,
+        occurrences: [singleOccurrence],
+        coverage: query.coverage,
+        lifecycleInventoryComplete: true,
+      }).conclusion
+    ).toBe('fail');
 
     const confirmed = await guarded.projectPresentation({
       ...query,
@@ -333,14 +337,18 @@ describe('LegacyReviewProjectionPolicyAdapter', () => {
       });
       expect(mixed.placements[0]).toMatchObject({
         kind: FindingPlacementKind.Summary,
-        reason: 'insufficient independent reviewer agreement for inline publication',
+        reason:
+          'insufficient independent reviewer agreement for inline publication',
       });
       expect(mixed.summaryBody).toContain('**Reviewer agreement:** 1');
 
       const deterministicOnly = await guarded.projectPresentation({
         ...query,
         occurrences: [
-          occurrence({ anchorVerified: true, providerVoteKeys: [deterministicVote] }),
+          occurrence({
+            anchorVerified: true,
+            providerVoteKeys: [deterministicVote],
+          }),
         ],
       });
       expect(deterministicOnly.placements[0]?.reason).not.toBe(
@@ -1362,10 +1370,9 @@ describe('LegacyReviewProjectionPolicyAdapter', () => {
           ...query,
           reviewPresentation: { ...presentation, state },
         });
-        const visible = projected.summaryBody.replace(
-          /<details>[\s\S]*?<\/details>/g,
-          ''
-        );
+        const visible = projected.summaryBody
+          .replace(/<details>\n<summary>[🔴🟡🔵][^\n]*<\/summary>\n/gu, '')
+          .replace(/<details>[\s\S]*?<\/details>/g, '');
         expect(visible).toContain(`### ${newCount} new`);
         if (oldOccurrences.length)
           expect(visible).toContain('### 2 previous issues rechecked');

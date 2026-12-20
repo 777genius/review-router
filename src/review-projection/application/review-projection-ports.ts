@@ -87,6 +87,8 @@ export interface ProjectReviewPresentationQuery {
   readonly providerQuota?: ProviderQuota;
   readonly providerQuotaSkippedReviewers?: readonly ProviderQuotaSkippedReviewer[];
   readonly providerFailure?: ProviderFailureNotice;
+  /** Requested models of finding reviewers whose results were accepted. */
+  readonly reviewerModels?: readonly string[];
   readonly occurrences: readonly FindingOccurrence[];
   readonly revisionFiles: readonly RevisionFile[];
   readonly limits: ReviewProjectionLimits;

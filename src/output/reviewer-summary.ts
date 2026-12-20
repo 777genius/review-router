@@ -15,6 +15,31 @@ import { coverageManifestFileStatusRank } from '../review-projection/domain';
 import { renderReviewBanner, reviewPresentationHeading } from './review-banner';
 import type { ReviewPresentation } from '../review-projection/domain/review-presentation';
 import { countMaxConsecutiveBackticks } from '../utils/suggestion-formatter';
+import {
+  escapeHtml,
+  escapeMarkdownText,
+  neutralizeDetailsMarkup,
+  slavicPlural as slavicFindingWord,
+} from './summary-markup';
+
+import {
+  fixPromptLine,
+  renderFixPrompt,
+  renderReviewInfo,
+  renderSeverityGroup,
+  renderVerificationLine,
+  summarySeverityOrder,
+} from './reviewer-summary-sections';
+import type {
+  ReviewerSummaryReviewInfo,
+  ReviewerSummaryVerification,
+} from './reviewer-summary-sections';
+
+export { neutralizeDetailsMarkup } from './summary-markup';
+export type {
+  ReviewerSummaryReviewInfo,
+  ReviewerSummaryVerification,
+} from './reviewer-summary-sections';
 
 export const REVIEW_SUMMARY_STATUS_COMPLETE_MARKER =
   '<!-- reviewrouter:review-status:complete -->';
@@ -215,12 +240,6 @@ export function limitReviewerPostedMarkdown(
   return limitUtf8(value, Math.min(maxSummaryBytes, maxChars));
 }
 
-export function neutralizeDetailsMarkup(value: string): string {
-  return value.replace(/<\/?(?:details|summary)\b[^>]*>/gi, (tag) =>
-    tag.replaceAll('<', '&lt;').replaceAll('>', '&gt;')
-  );
-}
-
 export type ReviewerSummaryOptions = {
   /** Trusted SCM metadata, never model output. Links always use the reviewed revision. */
   readonly source?: NonNullable<Review['sourceRevision']>;
@@ -294,6 +313,8 @@ export type ReviewerSummaryInput = ReviewerSummaryOptions & {
   readonly analysis?: Review['aiAnalysis'];
   readonly diagram?: string;
   readonly testHints?: Review['testHints'];
+  readonly verification?: ReviewerSummaryVerification;
+  readonly reviewInfo?: ReviewerSummaryReviewInfo;
 };
 
 export function isReviewerSummaryIncomplete(input: {
@@ -440,6 +461,8 @@ export function renderReviewerSummaryMarkdown(
     for (const warning of input.lifecycleWarnings ?? [])
       pushWarning(escapeMarkdownText(warning));
   }
+  const verificationLine = renderVerificationLine(locale, input.verification);
+  if (verificationLine) lines.push('', verificationLine);
   const detailedLineages = new Set(
     input.findings.flatMap((finding) =>
       finding.lineageId ? [finding.lineageId] : []
@@ -465,6 +488,8 @@ export function renderReviewerSummaryMarkdown(
     }
   }
   const diagnostics: string[] = [];
+  for (const block of renderReviewInfo(locale, input.reviewInfo))
+    diagnostics.push('', block);
   const warningLines = lines.splice(0);
   if (input.coverage) {
     const coverage = input.coverage;
@@ -671,29 +696,56 @@ export function renderReviewerSummaryMarkdown(
         `### ${findingGroupHeading(locale, kind, groupCount)}`,
         findingBudget
       );
-    for (const finding of group) {
-      const presentation = compactFindingPresentation(finding, locale);
-      const overview = compactFindingLine(
-        finding,
-        presentation.title,
-        input.source
-      );
-      const excerpt = findings.length <= 3 ? presentation.excerpt : '';
-      const preview = [
-        overview,
-        ...(excerpt
-          ? [
-              '',
-              escapeMarkdownText(excerpt)
-                .replace(/^([#+-])/, '\\$1')
-                .replace(/^(\d+)([.)])(?=\s)/, '$1\\$2'),
-            ]
-          : []),
-      ].join('\n');
-      const details = renderFindingDetails(copy, finding, chrome);
-      if (!append(`${preview}\n\n${details}`, findingBudget)) {
-        append(preview, findingBudget);
+    // One disclosure per severity. Each entry is fitted against the whole
+    // group block, so a budget cut can never land inside its <details>.
+    for (const severity of summarySeverityOrder) {
+      const members = group.filter((finding) => finding.severity === severity);
+      if (!members.length) continue;
+      const entries: string[] = [];
+      const fits = (entry: string) =>
+        utf8Bytes(
+          [
+            ...lines,
+            '',
+            renderSeverityGroup(locale, severity, members.length, [
+              ...entries,
+              entry,
+            ]),
+          ].join('\n')
+        ) +
+          reserve <=
+        findingBudget;
+      for (const finding of members) {
+        const presentation = compactFindingPresentation(finding, locale);
+        const overview = compactFindingLine(
+          finding,
+          presentation.title,
+          input.source
+        );
+        const excerpt = findings.length <= 3 ? presentation.excerpt : '';
+        const preview = [
+          overview,
+          ...(excerpt
+            ? [
+                '',
+                escapeMarkdownText(excerpt)
+                  .replace(/^([#+-])/, '\\$1')
+                  .replace(/^(\d+)([.)])(?=\s)/, '$1\\$2'),
+              ]
+            : []),
+        ].join('\n');
+        const full = `${preview}\n\n${renderFindingDetails(copy, finding, chrome)}`;
+        if (fits(full)) entries.push(full);
+        else if (fits(preview)) {
+          entries.push(preview);
+          omitted = true;
+        } else omitted = true;
       }
+      if (entries.length)
+        append(
+          renderSeverityGroup(locale, severity, members.length, entries),
+          findingBudget
+        );
     }
     if (kind === 'rechecked' && historyLines[0].length)
       append(historyLines[0].join('\n'));
@@ -702,6 +754,29 @@ export function renderReviewerSummaryMarkdown(
     append(
       `### ${findingGroupHeading(locale, 'unverified', lifecycleGroups[1].length)}\n\n${historyLines[1].join('\n')}`
     );
+  if (findings.length) {
+    const promptLines: string[] = [];
+    for (const [index, finding] of findings.entries()) {
+      const line = fixPromptLine({
+        index: index + 1,
+        severity: finding.severity,
+        location: findingLocationLabel(finding),
+        title: finding.title,
+        message: finding.message,
+      });
+      const candidate = renderFixPrompt(locale, [...promptLines, line]);
+      // The findings budget keeps room for the Review details disclosure.
+      if (
+        utf8Bytes([...lines, '', candidate].join('\n')) + reserve >
+        findingBudget
+      ) {
+        omitted = true;
+        break;
+      }
+      promptLines.push(line);
+    }
+    if (promptLines.length) append(renderFixPrompt(locale, promptLines));
+  }
   // Keep the diagnostic header/table even when a later large block does not fit.
   const details: string[] = [];
   for (const block of markdownBlocks(diagnostics.join('\n'))) {
@@ -1104,24 +1179,6 @@ function formatSeverityCounts(counts: SeverityCounts): string {
   return parts.length > 0 ? parts.join(', ') : '0';
 }
 
-function slavicFindingWord(
-  count: number,
-  forms: [string, string, string]
-): string {
-  const mod100 = count % 100;
-  const mod10 = count % 10;
-  if (mod100 >= 11 && mod100 <= 14) {
-    return forms[2];
-  }
-  if (mod10 === 1) {
-    return forms[0];
-  }
-  if (mod10 >= 2 && mod10 <= 4) {
-    return forms[1];
-  }
-  return forms[2];
-}
-
 function englishFindingWord(count: number): string {
   return count === 1 ? 'finding' : 'findings';
 }
@@ -1191,8 +1248,10 @@ const copies: Record<ReviewerSummaryLocale, ReviewerSummaryCopy> = {
       `## ${counts.total} ${englishFindingWord(counts.total)} (${formatSeverityCounts(counts)})`,
     incompleteCauseHeading: '**Why the review is incomplete:**',
     incompleteCauses: {
-      review_main_incomplete: 'Completion of all required review work was not confirmed.',
-      review_round_incomplete: 'The review stopped before completing its review rounds.',
+      review_main_incomplete:
+        'Completion of all required review work was not confirmed.',
+      review_round_incomplete:
+        'The review stopped before completing its review rounds.',
       review_phase_incomplete: 'A review phase could not be completed.',
       attempt_budget_exhausted:
         'The review provider did not produce accepted evidence.',
@@ -1238,8 +1297,10 @@ const copies: Record<ReviewerSummaryLocale, ReviewerSummaryCopy> = {
       `## ${counts.total} ${slavicFindingWord(counts.total, ['замечание', 'замечания', 'замечаний'])} (${formatSeverityCounts(counts)})`,
     incompleteCauseHeading: '**Почему ревью не завершено:**',
     incompleteCauses: {
-      review_main_incomplete: 'Не подтверждено завершение всей обязательной работы по ревью.',
-      review_round_incomplete: 'Ревью остановилось до завершения раундов проверки.',
+      review_main_incomplete:
+        'Не подтверждено завершение всей обязательной работы по ревью.',
+      review_round_incomplete:
+        'Ревью остановилось до завершения раундов проверки.',
       review_phase_incomplete: 'Не удалось завершить один из этапов ревью.',
       attempt_budget_exhausted:
         'Провайдер ревью не предоставил принятых результатов.',
@@ -1285,8 +1346,10 @@ const copies: Record<ReviewerSummaryLocale, ReviewerSummaryCopy> = {
       `## ${counts.total} ${slavicFindingWord(counts.total, ['зауваження', 'зауваження', 'зауважень'])} (${formatSeverityCounts(counts)})`,
     incompleteCauseHeading: "**Чому рев'ю не завершено:**",
     incompleteCauses: {
-      review_main_incomplete: 'Завершення всієї обов’язкової роботи з рев’ю не підтверджено.',
-      review_round_incomplete: 'Рев’ю зупинилося до завершення раундів перевірки.',
+      review_main_incomplete:
+        'Завершення всієї обов’язкової роботи з рев’ю не підтверджено.',
+      review_round_incomplete:
+        'Рев’ю зупинилося до завершення раундів перевірки.',
       review_phase_incomplete: 'Не вдалося завершити один з етапів рев’ю.',
       attempt_budget_exhausted:
         "Провайдер рев'ю не надав прийнятих результатів.",
@@ -1332,8 +1395,10 @@ const copies: Record<ReviewerSummaryLocale, ReviewerSummaryCopy> = {
       `## ${counts.total} ${counts.total === 1 ? 'hallazgo' : 'hallazgos'} (${formatSeverityCounts(counts)})`,
     incompleteCauseHeading: '**Por qué la revisión no está completa:**',
     incompleteCauses: {
-      review_main_incomplete: 'No se confirmó la finalización de todo el trabajo de revisión obligatorio.',
-      review_round_incomplete: 'La revisión se detuvo antes de completar sus rondas.',
+      review_main_incomplete:
+        'No se confirmó la finalización de todo el trabajo de revisión obligatorio.',
+      review_round_incomplete:
+        'La revisión se detuvo antes de completar sus rondas.',
       review_phase_incomplete: 'No se pudo completar una fase de la revisión.',
       attempt_budget_exhausted:
         'El proveedor de revisión no produjo evidencia aceptada.',
@@ -1381,8 +1446,10 @@ const copies: Record<ReviewerSummaryLocale, ReviewerSummaryCopy> = {
       `## ${counts.total} ${counts.total === 1 ? 'achado' : 'achados'} (${formatSeverityCounts(counts)})`,
     incompleteCauseHeading: '**Por que a revisão não está completa:**',
     incompleteCauses: {
-      review_main_incomplete: 'Não foi confirmada a conclusão de todo o trabalho obrigatório de revisão.',
-      review_round_incomplete: 'A revisão parou antes de concluir suas rodadas.',
+      review_main_incomplete:
+        'Não foi confirmada a conclusão de todo o trabalho obrigatório de revisão.',
+      review_round_incomplete:
+        'A revisão parou antes de concluir suas rodadas.',
       review_phase_incomplete: 'Não foi possível concluir uma fase da revisão.',
       attempt_budget_exhausted:
         'O provedor de revisão não produziu evidência aceita.',
@@ -1429,9 +1496,12 @@ const copies: Record<ReviewerSummaryLocale, ReviewerSummaryCopy> = {
       `## ${counts.total} ${counts.total === 1 ? 'anomalie' : 'anomalies'} (${formatSeverityCounts(counts)})`,
     incompleteCauseHeading: '**Pourquoi la revue est incomplète :**',
     incompleteCauses: {
-      review_main_incomplete: 'La fin de l’ensemble du travail de revue requis n’a pas été confirmée.',
-      review_round_incomplete: 'La revue s’est arrêtée avant la fin de ses cycles.',
-      review_phase_incomplete: 'Une phase de la revue n’a pas pu être terminée.',
+      review_main_incomplete:
+        'La fin de l’ensemble du travail de revue requis n’a pas été confirmée.',
+      review_round_incomplete:
+        'La revue s’est arrêtée avant la fin de ses cycles.',
+      review_phase_incomplete:
+        'Une phase de la revue n’a pas pu être terminée.',
       attempt_budget_exhausted:
         "Le fournisseur de revue n'a pas produit de preuve acceptée.",
       not_runnable:
@@ -1477,9 +1547,12 @@ const copies: Record<ReviewerSummaryLocale, ReviewerSummaryCopy> = {
       `## ${counts.total} ${counts.total === 1 ? 'Befund' : 'Befunde'} (${formatSeverityCounts(counts)})`,
     incompleteCauseHeading: '**Warum die Prüfung unvollständig ist:**',
     incompleteCauses: {
-      review_main_incomplete: 'Der Abschluss aller erforderlichen Prüfschritte wurde nicht bestätigt.',
-      review_round_incomplete: 'Die Prüfung wurde vor Abschluss ihrer Runden beendet.',
-      review_phase_incomplete: 'Eine Prüfphase konnte nicht abgeschlossen werden.',
+      review_main_incomplete:
+        'Der Abschluss aller erforderlichen Prüfschritte wurde nicht bestätigt.',
+      review_round_incomplete:
+        'Die Prüfung wurde vor Abschluss ihrer Runden beendet.',
+      review_phase_incomplete:
+        'Eine Prüfphase konnte nicht abgeschlossen werden.',
       attempt_budget_exhausted:
         'Der Prüfanbieter hat keine akzeptierten Ergebnisse geliefert.',
       not_runnable:
@@ -1528,9 +1601,12 @@ const copies: Record<ReviewerSummaryLocale, ReviewerSummaryCopy> = {
       `## ${counts.total} ${counts.total === 1 ? 'rilievo' : 'rilievi'} (${formatSeverityCounts(counts)})`,
     incompleteCauseHeading: '**Perché la revisione è incompleta:**',
     incompleteCauses: {
-      review_main_incomplete: 'Il completamento di tutto il lavoro di revisione richiesto non è stato confermato.',
-      review_round_incomplete: 'La revisione si è fermata prima di completare i suoi cicli.',
-      review_phase_incomplete: 'Non è stato possibile completare una fase della revisione.',
+      review_main_incomplete:
+        'Il completamento di tutto il lavoro di revisione richiesto non è stato confermato.',
+      review_round_incomplete:
+        'La revisione si è fermata prima di completare i suoi cicli.',
+      review_phase_incomplete:
+        'Non è stato possibile completare una fase della revisione.',
       attempt_budget_exhausted:
         'Il fornitore della revisione non ha prodotto evidenze accettate.',
       not_runnable:
@@ -1616,8 +1692,10 @@ const copies: Record<ReviewerSummaryLocale, ReviewerSummaryCopy> = {
       `## 指摘 ${counts.total} 件（${formatSeverityCounts(counts)}）`,
     incompleteCauseHeading: '**レビューが完了しなかった理由:**',
     incompleteCauses: {
-      review_main_incomplete: '必須のレビュー作業がすべて完了したことを確認できませんでした。',
-      review_round_incomplete: 'レビューの各ラウンドが完了する前に処理が停止しました。',
+      review_main_incomplete:
+        '必須のレビュー作業がすべて完了したことを確認できませんでした。',
+      review_round_incomplete:
+        'レビューの各ラウンドが完了する前に処理が停止しました。',
       review_phase_incomplete: 'レビューの一部の段階を完了できませんでした。',
       attempt_budget_exhausted:
         'レビュー提供者は受理された証拠を生成しませんでした。',
@@ -1662,8 +1740,10 @@ const copies: Record<ReviewerSummaryLocale, ReviewerSummaryCopy> = {
       `## 이슈 ${counts.total}개 (${formatSeverityCounts(counts)})`,
     incompleteCauseHeading: '**리뷰가 완료되지 않은 이유:**',
     incompleteCauses: {
-      review_main_incomplete: '필수 검토 작업이 모두 완료되었는지 확인되지 않았습니다.',
-      review_round_incomplete: '검토 라운드가 완료되기 전에 검토가 중단되었습니다.',
+      review_main_incomplete:
+        '필수 검토 작업이 모두 완료되었는지 확인되지 않았습니다.',
+      review_round_incomplete:
+        '검토 라운드가 완료되기 전에 검토가 중단되었습니다.',
       review_phase_incomplete: '검토 단계를 완료하지 못했습니다.',
       attempt_budget_exhausted:
         '리뷰 제공자가 수락된 증거를 생성하지 못했습니다.',
@@ -2169,21 +2249,6 @@ function compareCoverageManifestFiles(
 
 function isRawLimitationToken(value: string): boolean {
   return /^[a-z_]+:/.test(value);
-}
-
-function escapeMarkdownText(value: string): string {
-  return neutralizeDetailsMarkup(escapeHtml(value)).replace(
-    /[\\`*_{}[\]()|]/g,
-    '\\$&'
-  );
-}
-
-function escapeHtml(value: string): string {
-  return value
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;');
 }
 
 // Coverage paths are attacker-controlled PR filenames: a backtick, @, or

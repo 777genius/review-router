@@ -8,6 +8,14 @@ import {
 } from '../../../src/output/reviewer-summary';
 import { normalizeOcrFindings } from '../../../src/review-orchestration/infrastructure/ocr-review-normalization';
 
+// The fix prompt is fenced plain text by design; markup-safety contracts
+// cover everything else, and the prompt has its own fence tests.
+const withoutFixPrompt = (markdown: string) =>
+  markdown.replace(/\n<details>\n<summary>🤖[\s\S]*?\n<\/details>\n?/u, '\n');
+const renderWithoutFixPrompt = (
+  input: Parameters<typeof renderReviewerSummaryMarkdown>[0]
+) => withoutFixPrompt(renderReviewerSummaryMarkdown(input));
+
 describe('reviewer summary markdown', () => {
   const metrics = {
     totalFindings: 1,
@@ -656,8 +664,11 @@ describe('compact summary publication contract', () => {
     file: 'src/auth.ts',
     line: 44,
   };
+  // Severity groups are the scannable layer; everything else is optional.
   const outsideDetails = (markdown: string) =>
-    markdown.replace(/<details>[\s\S]*?<\/details>/g, '');
+    markdown
+      .replace(/<details>\n<summary>[🔴🟡🔵][^\n]*<\/summary>\n/gu, '')
+      .replace(/<details>[\s\S]*?<\/details>/g, '');
 
   it('joins rechecked history by stable identity and keeps unknown history neutral', () => {
     const markdown = renderReviewerSummaryMarkdown({
@@ -965,7 +976,7 @@ describe('compact summary publication contract', () => {
   ])(
     'does not turn an initial non-prose block into a preview: %s',
     (message) => {
-      const markdown = renderReviewerSummaryMarkdown({
+      const markdown = renderWithoutFixPrompt({
         language: 'en',
         metrics,
         findings: [{ ...finding, message }],
@@ -1042,7 +1053,7 @@ describe('compact summary publication contract', () => {
     '`before\n# Heading <b>unsafe token</b>\nafter`',
     '`before<T>\n===\nafter`',
   ])('escapes HTML outside valid inline code spans: %s', (message) => {
-    const markdown = renderReviewerSummaryMarkdown({
+    const markdown = renderWithoutFixPrompt({
       language: 'en',
       metrics,
       findings: [{ ...finding, message }],
@@ -1055,7 +1066,7 @@ describe('compact summary publication contract', () => {
   it('keeps disclosure neutralization and fenced code safety around inline code', () => {
     const message =
       'Use `Promise<void>` and `</details>`.\n\n```ts\nconst value: Promise<void> = task();\n```';
-    const markdown = renderReviewerSummaryMarkdown({
+    const markdown = renderWithoutFixPrompt({
       language: 'en',
       metrics,
       findings: [{ ...finding, message }],
@@ -1078,7 +1089,7 @@ describe('compact summary publication contract', () => {
     '- container\n  ```html\n  code\n```\nAfter fence <img src=x alt=unsafeBoundary>',
     '  ```html\n  code\n```\nAfter fence <img src=x alt=unsafeBoundary>',
   ])('escapes HTML beyond an invalid or dedented fence: %s', (message) => {
-    const markdown = renderReviewerSummaryMarkdown({
+    const markdown = renderWithoutFixPrompt({
       language: 'en',
       metrics,
       findings: [{ ...finding, message }],
@@ -1259,7 +1270,7 @@ describe('compact summary publication contract', () => {
       { ...finding, title: 'A first' },
       { ...finding, title: 'C third', severity: 'major' as const },
     ];
-    const markdown = renderReviewerSummaryMarkdown({
+    const markdown = renderWithoutFixPrompt({
       language: 'en',
       metrics: {
         ...metrics,
@@ -1284,7 +1295,7 @@ describe('compact summary publication contract', () => {
   });
 
   it('reserves visible incomplete, provider, coverage and lifecycle warnings against oversized Unicode/code/evidence blocks', () => {
-    const markdown = renderReviewerSummaryMarkdown({
+    const markdown = renderWithoutFixPrompt({
       language: 'en',
       metrics: { ...metrics, providersUsed: 2 },
       findings: [
@@ -1375,9 +1386,11 @@ describe('compact summary publication contract', () => {
     expect(markdown.match(/<summary>Review details<\/summary>/g)).toHaveLength(
       1
     );
-    expect(markdown).not.toMatch(
-      /<details>(?:(?!<\/details>)[\s\S])*<details>/
+    const reviewDetails = markdown.slice(
+      markdown.indexOf('<summary>Review details</summary>')
     );
+    expect(reviewDetails).not.toContain('<details>');
+    expect(reviewDetails.match(/<\/details>/g)).toHaveLength(1);
     expect(markdown).toContain('const x = 1;\n```');
     expect(markdown).toContain('````\n```\nconst y = 2;\n```\n````');
     expect(markdown).toContain('### Review Scope');
@@ -1573,4 +1586,173 @@ describe('compact summary publication contract', () => {
       ).not.toContain('<picture>');
     }
   );
+});
+
+describe('compact summary sections', () => {
+  const metrics = {
+    totalFindings: 2,
+    critical: 1,
+    major: 0,
+    minor: 1,
+    providersUsed: 2,
+    providersSuccess: 2,
+  };
+  const base = {
+    severity: 'critical' as const,
+    title: 'Tenant filter missing',
+    message: 'The tenant filter is missing.',
+    file: 'src/auth.ts',
+    line: 44,
+  };
+  const fixPrompt = (markdown: string) =>
+    markdown.match(/<summary>🤖[^\n]*\n\n([`]{3,})text\n([\s\S]*?)\n\1\n/u);
+
+  it('fences the fix prompt beyond any backtick run and keeps one line per finding', () => {
+    const markdown = renderReviewerSummaryMarkdown({
+      language: 'en',
+      metrics,
+      findings: [
+        {
+          ...base,
+          message:
+            'Close it:\n\n````\n```\n</details><img src=x>\n```\n````\nthen `x`.',
+        },
+        {
+          ...base,
+          severity: 'minor',
+          title: 'Second',
+          message: 'Line\r\ntwo\u0085three',
+        },
+      ],
+    });
+    const prompt = fixPrompt(markdown);
+    expect(prompt).not.toBeNull();
+    const [, fence, body] = prompt!;
+    expect(fence.length).toBeGreaterThan(
+      Math.max(0, ...(body.match(/`+/g) ?? []).map((run) => run.length))
+    );
+    expect(body).not.toMatch(/`{3,}/);
+    const lines = body.split('\n').slice(2);
+    expect(lines).toEqual([
+      expect.stringMatching(
+        /^1\. \[critical\] src\/auth\.ts:44 - Tenant filter missing: Close it: .*<\/details><img src=x>.* then `x`\.$/
+      ),
+      '2. [minor] src/auth.ts:44 - Second: Line two three',
+    ]);
+    // Nothing after the prompt is swallowed by an unterminated fence.
+    expect(markdown.slice(markdown.indexOf(fence + 'text'))).toContain(
+      '<summary>Review details</summary>'
+    );
+  });
+
+  it('never lets the fix prompt displace the review details disclosure', () => {
+    const markdown = renderReviewerSummaryMarkdown({
+      language: 'en',
+      metrics: { ...metrics, totalFindings: 45, critical: 45, minor: 0 },
+      findings: Array.from({ length: 45 }, (_, index) => ({
+        ...base,
+        title: `Finding ${index}`,
+        message: 'x '.repeat(400),
+      })),
+      reviewInfo: { headSha: 'abcdef1234567890abcdef1234567890abcdef12' },
+      coverage: {
+        complete: true,
+        totalFiles: 40,
+        reviewedFiles: 40,
+        unreviewedFiles: 0,
+        mode: 'full',
+        limitations: [],
+        files: Array.from({ length: 40 }, (_, index) => ({
+          path: `src/compacted-${index}.ts`,
+          status: 'compacted',
+        })),
+      },
+    });
+    expect(Buffer.byteLength(markdown)).toBeLessThanOrEqual(59_000);
+    expect(markdown).toContain(
+      '<summary>🤖 Prompt to fix all issues</summary>'
+    );
+    const details = markdown.slice(
+      markdown.indexOf('<summary>Review details</summary>')
+    );
+    expect(details).toContain('<h6>Review info</h6>');
+    expect(details).toContain('src/compacted-39.ts');
+  });
+
+  it('groups findings by severity under counted disclosures', () => {
+    const markdown = renderReviewerSummaryMarkdown({
+      language: 'ru',
+      metrics,
+      findings: [base, { ...base, severity: 'minor', title: 'Minor one' }],
+    });
+    expect(markdown).toContain('<summary>🔴 Критичные (1)</summary>');
+    expect(markdown).toContain('<summary>🔵 Незначительные (1)</summary>');
+    expect(markdown).not.toContain('🟡 Серьёзные');
+    expect(markdown.indexOf('🔴 Критичные')).toBeLessThan(
+      markdown.indexOf('🔵 Незначительные')
+    );
+    expect(markdown.match(/<details>/g)?.length).toBe(
+      markdown.match(/<\/details>/g)?.length
+    );
+  });
+
+  it('hides verification without nonzero facts and phrases the rest', () => {
+    const render = (
+      verification: Parameters<
+        typeof renderReviewerSummaryMarkdown
+      >[0]['verification'],
+      language = 'en'
+    ) =>
+      renderReviewerSummaryMarkdown({
+        language,
+        metrics: { ...metrics, totalFindings: 0, critical: 0, minor: 0 },
+        findings: [],
+        verification,
+      });
+    expect(
+      render({ confirmedOpen: 0, unverified: 0, fixesVerified: 0 })
+    ).not.toMatch(/Verification|confirmed open|fixes verified/);
+    expect(
+      render({
+        confirmedOpen: 1,
+        unverified: 0,
+        fixesVerified: 2,
+        closureStatuses: ['pending', 'pending'],
+      })
+    ).toContain(
+      '**Verification:** 2 fixes verified (closure planned) · 1 previous issue still open'
+    );
+    expect(
+      render({ confirmedOpen: 0, unverified: 5, fixesVerified: 0 }, 'ru')
+    ).toContain('**Проверка:** 5 предыдущих замечаний не проверено');
+    expect(
+      render({ confirmedOpen: 3, unverified: 0, fixesVerified: 0 }, 'de')
+    ).toContain('**Prüfung:** Frühere Probleme weiterhin offen: 3');
+  });
+
+  it('puts review info inside the single review details disclosure', () => {
+    const markdown = renderReviewerSummaryMarkdown({
+      language: 'en',
+      metrics,
+      findings: [base],
+      reviewInfo: {
+        headSha: 'ABCDEF1234567890abcdef1234567890abcdef12',
+        baseSha: 'not-a-sha<b>',
+        reviewerModels: ['gpt-5.5', 'evil`<b>@x', 'gpt-5.5'],
+      },
+    });
+    const details = markdown.slice(
+      markdown.indexOf('<summary>Review details</summary>')
+    );
+    expect(markdown.match(/<summary>Review details<\/summary>/g)).toHaveLength(
+      1
+    );
+    expect(details).toContain('<h6>Review info</h6>');
+    expect(details).toContain('- **Commit:** <code>abcdef1</code>');
+    expect(details).not.toContain('Compared');
+    expect(details).toContain(
+      '- **Reviewers:** <code>gpt-5.5</code>, <code>evil&#96;&lt;b&gt;&#64;x</code>'
+    );
+    expect(details).not.toContain('<b>');
+  });
 });

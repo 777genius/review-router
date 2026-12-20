@@ -361,6 +361,7 @@ export class LegacyReviewProjectionPolicyAdapter
         query.reviewPresentation?.state === 'incomplete',
       metrics: review.metrics,
     });
+    const verification = query.reviewPresentation?.verification;
     let summaryBody = limitReviewerPostedMarkdown(
       renderReviewerSummaryMarkdown({
         ...this.summaryOptions,
@@ -397,6 +398,27 @@ export class LegacyReviewProjectionPolicyAdapter
           files: query.coverage.files,
         },
         lifecycle: lifecycleLinesForSummary(query.occurrences, query.lifecycle),
+        ...(verification
+          ? {
+              verification: {
+                ...verification,
+                closureStatuses: (query.lifecycle?.facts ?? []).flatMap(
+                  (fact) =>
+                    fact.verification?.confirmationState ===
+                    'fix_confirmed_thread_open'
+                      ? [fact.verification.mutationStatus]
+                      : []
+                ),
+              },
+            }
+          : {}),
+        reviewInfo: {
+          headSha: query.scope.reviewedHeadSha,
+          baseSha: query.scope.baseSha,
+          ...(query.reviewerModels
+            ? { reviewerModels: query.reviewerModels }
+            : {}),
+        },
       })
     );
 
@@ -410,24 +432,6 @@ export class LegacyReviewProjectionPolicyAdapter
       );
     }
 
-    const verification = query.reviewPresentation?.verification;
-    if (verification) {
-      const fixes =
-        query.lifecycle?.facts.filter(
-          (fact) =>
-            fact.verification?.confirmationState === 'fix_confirmed_thread_open'
-        ) ?? [];
-      const statuses = [
-        ...new Set(fixes.map((fact) => fact.verification!.mutationStatus)),
-      ];
-      summaryBody = limitReviewerPostedMarkdown(
-        [
-          summaryBody,
-          '',
-          `${verification.confirmedOpen} previous findings confirmed open; ${verification.unverified} unverified. ${verification.fixesVerified} fixes verified. Closure status as of projection: ${statuses.length ? statuses.map((status) => ({ report_only: 'report-only; no automatic closure', pending: 'closure planned', blocked_partial_review: 'held for complete discovery', not_eligible: 'automatic closure unavailable', native_resolved: 'native closure confirmed' })[status]).join('; ') : 'no verified fix candidates'}.`,
-        ].join('\n')
-      );
-    }
     return {
       summaryBody,
       checkName: 'ReviewRouter',

@@ -207933,6 +207933,7 @@ var BuildCurrentReviewProjection = class {
       providerQuota: command.providerQuota,
       providerQuotaSkippedReviewers: command.providerQuotaSkippedReviewers,
       providerFailure: command.providerFailure,
+      ...command.reviewerModels ? { reviewerModels: command.reviewerModels } : {},
       occurrences,
       lifecycle: { targets: inventory.targets, facts: lifecycleFacts },
       revisionFiles: command.revisionFiles,
@@ -210382,6 +210383,411 @@ ${content}
 ${fence}`;
 }
 
+// src/output/summary-markup.ts
+function neutralizeDetailsMarkup(value) {
+  return value.replace(
+    /<\/?(?:details|summary)\b[^>]*>/gi,
+    (tag) => tag.replaceAll("<", "&lt;").replaceAll(">", "&gt;")
+  );
+}
+function escapeHtml(value) {
+  return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
+}
+function escapeMarkdownText(value) {
+  return neutralizeDetailsMarkup(escapeHtml(value)).replace(
+    /[\\`*_{}[\]()|]/g,
+    "\\$&"
+  );
+}
+function slavicPlural(count2, forms) {
+  const mod100 = count2 % 100;
+  const mod10 = count2 % 10;
+  if (mod100 >= 11 && mod100 <= 14) return forms[2];
+  if (mod10 === 1) return forms[0];
+  if (mod10 >= 2 && mod10 <= 4) return forms[1];
+  return forms[2];
+}
+
+// src/output/reviewer-summary-sections.ts
+var severityEmoji = {
+  critical: "\u{1F534}",
+  major: "\u{1F7E1}",
+  minor: "\u{1F535}"
+};
+var withClosure = (text4, closure) => closure ? `${text4} (${closure})` : text4;
+var labelledParts = (fixes, open3, unverified) => (value, closure) => [
+  ...value.fixesVerified > 0 ? [withClosure(`${fixes}: ${value.fixesVerified}`, closure)] : [],
+  ...value.confirmedOpen > 0 ? [`${open3}: ${value.confirmedOpen}`] : [],
+  ...value.unverified > 0 ? [`${unverified}: ${value.unverified}`] : []
+];
+var sectionsCopy = {
+  en: {
+    severity: { critical: "Critical", major: "Major", minor: "Minor" },
+    fixPrompt: "Prompt to fix all issues",
+    reviewInfo: "Review info",
+    commit: "Commit",
+    compared: "Compared",
+    reviewers: "Reviewers",
+    verification: "Verification",
+    closure: {
+      report_only: "report only, no automatic closure",
+      pending: "closure planned",
+      blocked_partial_review: "closure held until a complete review",
+      not_eligible: "automatic closure unavailable",
+      native_resolved: "thread already resolved"
+    },
+    verificationParts: (value, closure) => {
+      const issues = (count2) => count2 === 1 ? "issue" : "issues";
+      return [
+        ...value.fixesVerified > 0 ? [
+          withClosure(
+            `${value.fixesVerified} ${value.fixesVerified === 1 ? "fix" : "fixes"} verified`,
+            closure
+          )
+        ] : [],
+        ...value.confirmedOpen > 0 ? [
+          `${value.confirmedOpen} previous ${issues(value.confirmedOpen)} still open`
+        ] : [],
+        ...value.unverified > 0 ? [
+          `${value.unverified} previous ${issues(value.unverified)} not verified`
+        ] : []
+      ];
+    }
+  },
+  ru: {
+    severity: {
+      critical: "\u041A\u0440\u0438\u0442\u0438\u0447\u043D\u044B\u0435",
+      major: "\u0421\u0435\u0440\u044C\u0451\u0437\u043D\u044B\u0435",
+      minor: "\u041D\u0435\u0437\u043D\u0430\u0447\u0438\u0442\u0435\u043B\u044C\u043D\u044B\u0435"
+    },
+    fixPrompt: "\u041F\u0440\u043E\u043C\u043F\u0442 \u0434\u043B\u044F \u0438\u0441\u043F\u0440\u0430\u0432\u043B\u0435\u043D\u0438\u044F \u0432\u0441\u0435\u0445 \u0437\u0430\u043C\u0435\u0447\u0430\u043D\u0438\u0439",
+    reviewInfo: "\u0418\u043D\u0444\u043E\u0440\u043C\u0430\u0446\u0438\u044F \u043E \u0440\u0435\u0432\u044C\u044E",
+    commit: "\u041A\u043E\u043C\u043C\u0438\u0442",
+    compared: "\u0421\u0440\u0430\u0432\u043D\u0435\u043D\u0438\u0435",
+    reviewers: "\u0420\u0435\u0432\u044C\u044E\u0435\u0440\u044B",
+    verification: "\u041F\u0440\u043E\u0432\u0435\u0440\u043A\u0430",
+    closure: {
+      report_only: "\u0442\u043E\u043B\u044C\u043A\u043E \u043E\u0442\u0447\u0451\u0442, \u0431\u0435\u0437 \u0430\u0432\u0442\u043E\u0437\u0430\u043A\u0440\u044B\u0442\u0438\u044F",
+      pending: "\u0437\u0430\u043A\u0440\u044B\u0442\u0438\u0435 \u0437\u0430\u043F\u043B\u0430\u043D\u0438\u0440\u043E\u0432\u0430\u043D\u043E",
+      blocked_partial_review: "\u0437\u0430\u043A\u0440\u044B\u0442\u0438\u0435 \u043E\u0442\u043B\u043E\u0436\u0435\u043D\u043E \u0434\u043E \u043F\u043E\u043B\u043D\u043E\u0433\u043E \u0440\u0435\u0432\u044C\u044E",
+      not_eligible: "\u0430\u0432\u0442\u043E\u0437\u0430\u043A\u0440\u044B\u0442\u0438\u0435 \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u043D\u043E",
+      native_resolved: "\u043E\u0431\u0441\u0443\u0436\u0434\u0435\u043D\u0438\u0435 \u0443\u0436\u0435 \u0437\u0430\u043A\u0440\u044B\u0442\u043E"
+    },
+    verificationParts: (value, closure) => [
+      ...value.fixesVerified > 0 ? [
+        withClosure(
+          `${value.fixesVerified} ${slavicPlural(value.fixesVerified, ["\u0438\u0441\u043F\u0440\u0430\u0432\u043B\u0435\u043D\u0438\u0435 \u043F\u043E\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0435\u043D\u043E", "\u0438\u0441\u043F\u0440\u0430\u0432\u043B\u0435\u043D\u0438\u044F \u043F\u043E\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0435\u043D\u044B", "\u0438\u0441\u043F\u0440\u0430\u0432\u043B\u0435\u043D\u0438\u0439 \u043F\u043E\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0435\u043D\u043E"])}`,
+          closure
+        )
+      ] : [],
+      ...value.confirmedOpen > 0 ? [
+        `${value.confirmedOpen} ${slavicPlural(value.confirmedOpen, ["\u043F\u0440\u0435\u0434\u044B\u0434\u0443\u0449\u0435\u0435 \u0437\u0430\u043C\u0435\u0447\u0430\u043D\u0438\u0435 \u0432\u0441\u0451 \u0435\u0449\u0451 \u0430\u043A\u0442\u0443\u0430\u043B\u044C\u043D\u043E", "\u043F\u0440\u0435\u0434\u044B\u0434\u0443\u0449\u0438\u0445 \u0437\u0430\u043C\u0435\u0447\u0430\u043D\u0438\u044F \u0432\u0441\u0451 \u0435\u0449\u0451 \u0430\u043A\u0442\u0443\u0430\u043B\u044C\u043D\u044B", "\u043F\u0440\u0435\u0434\u044B\u0434\u0443\u0449\u0438\u0445 \u0437\u0430\u043C\u0435\u0447\u0430\u043D\u0438\u0439 \u0432\u0441\u0451 \u0435\u0449\u0451 \u0430\u043A\u0442\u0443\u0430\u043B\u044C\u043D\u044B"])}`
+      ] : [],
+      ...value.unverified > 0 ? [
+        `${value.unverified} ${slavicPlural(value.unverified, ["\u043F\u0440\u0435\u0434\u044B\u0434\u0443\u0449\u0435\u0435 \u0437\u0430\u043C\u0435\u0447\u0430\u043D\u0438\u0435 \u043D\u0435 \u043F\u0440\u043E\u0432\u0435\u0440\u0435\u043D\u043E", "\u043F\u0440\u0435\u0434\u044B\u0434\u0443\u0449\u0438\u0445 \u0437\u0430\u043C\u0435\u0447\u0430\u043D\u0438\u044F \u043D\u0435 \u043F\u0440\u043E\u0432\u0435\u0440\u0435\u043D\u044B", "\u043F\u0440\u0435\u0434\u044B\u0434\u0443\u0449\u0438\u0445 \u0437\u0430\u043C\u0435\u0447\u0430\u043D\u0438\u0439 \u043D\u0435 \u043F\u0440\u043E\u0432\u0435\u0440\u0435\u043D\u043E"])}`
+      ] : []
+    ]
+  },
+  uk: {
+    severity: {
+      critical: "\u041A\u0440\u0438\u0442\u0438\u0447\u043D\u0456",
+      major: "\u0421\u0435\u0440\u0439\u043E\u0437\u043D\u0456",
+      minor: "\u041D\u0435\u0437\u043D\u0430\u0447\u043D\u0456"
+    },
+    fixPrompt: "\u041F\u0440\u043E\u043C\u043F\u0442 \u0434\u043B\u044F \u0432\u0438\u043F\u0440\u0430\u0432\u043B\u0435\u043D\u043D\u044F \u0432\u0441\u0456\u0445 \u0437\u0430\u0443\u0432\u0430\u0436\u0435\u043D\u044C",
+    reviewInfo: "\u0406\u043D\u0444\u043E\u0440\u043C\u0430\u0446\u0456\u044F \u043F\u0440\u043E \u0440\u0435\u0432\u2019\u044E",
+    commit: "\u041A\u043E\u043C\u0456\u0442",
+    compared: "\u041F\u043E\u0440\u0456\u0432\u043D\u044F\u043D\u043D\u044F",
+    reviewers: "\u0420\u0435\u0432\u2019\u044E\u0435\u0440\u0438",
+    verification: "\u041F\u0435\u0440\u0435\u0432\u0456\u0440\u043A\u0430",
+    closure: {
+      report_only: "\u043B\u0438\u0448\u0435 \u0437\u0432\u0456\u0442, \u0431\u0435\u0437 \u0430\u0432\u0442\u043E\u0437\u0430\u043A\u0440\u0438\u0442\u0442\u044F",
+      pending: "\u0437\u0430\u043A\u0440\u0438\u0442\u0442\u044F \u0437\u0430\u043F\u043B\u0430\u043D\u043E\u0432\u0430\u043D\u043E",
+      blocked_partial_review: "\u0437\u0430\u043A\u0440\u0438\u0442\u0442\u044F \u0432\u0456\u0434\u043A\u043B\u0430\u0434\u0435\u043D\u043E \u0434\u043E \u043F\u043E\u0432\u043D\u043E\u0433\u043E \u0440\u0435\u0432\u2019\u044E",
+      not_eligible: "\u0430\u0432\u0442\u043E\u0437\u0430\u043A\u0440\u0438\u0442\u0442\u044F \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u043D\u0435",
+      native_resolved: "\u043E\u0431\u0433\u043E\u0432\u043E\u0440\u0435\u043D\u043D\u044F \u0432\u0436\u0435 \u0437\u0430\u043A\u0440\u0438\u0442\u043E"
+    },
+    verificationParts: (value, closure) => [
+      ...value.fixesVerified > 0 ? [
+        withClosure(
+          `${value.fixesVerified} ${slavicPlural(value.fixesVerified, ["\u0432\u0438\u043F\u0440\u0430\u0432\u043B\u0435\u043D\u043D\u044F \u043F\u0456\u0434\u0442\u0432\u0435\u0440\u0434\u0436\u0435\u043D\u043E", "\u0432\u0438\u043F\u0440\u0430\u0432\u043B\u0435\u043D\u043D\u044F \u043F\u0456\u0434\u0442\u0432\u0435\u0440\u0434\u0436\u0435\u043D\u043E", "\u0432\u0438\u043F\u0440\u0430\u0432\u043B\u0435\u043D\u044C \u043F\u0456\u0434\u0442\u0432\u0435\u0440\u0434\u0436\u0435\u043D\u043E"])}`,
+          closure
+        )
+      ] : [],
+      ...value.confirmedOpen > 0 ? [
+        `${value.confirmedOpen} ${slavicPlural(value.confirmedOpen, ["\u043F\u043E\u043F\u0435\u0440\u0435\u0434\u043D\u0454 \u0437\u0430\u0443\u0432\u0430\u0436\u0435\u043D\u043D\u044F \u0434\u043E\u0441\u0456 \u0430\u043A\u0442\u0443\u0430\u043B\u044C\u043D\u0435", "\u043F\u043E\u043F\u0435\u0440\u0435\u0434\u043D\u0456 \u0437\u0430\u0443\u0432\u0430\u0436\u0435\u043D\u043D\u044F \u0434\u043E\u0441\u0456 \u0430\u043A\u0442\u0443\u0430\u043B\u044C\u043D\u0456", "\u043F\u043E\u043F\u0435\u0440\u0435\u0434\u043D\u0456\u0445 \u0437\u0430\u0443\u0432\u0430\u0436\u0435\u043D\u044C \u0434\u043E\u0441\u0456 \u0430\u043A\u0442\u0443\u0430\u043B\u044C\u043D\u0456"])}`
+      ] : [],
+      ...value.unverified > 0 ? [
+        `${value.unverified} ${slavicPlural(value.unverified, ["\u043F\u043E\u043F\u0435\u0440\u0435\u0434\u043D\u0454 \u0437\u0430\u0443\u0432\u0430\u0436\u0435\u043D\u043D\u044F \u043D\u0435 \u043F\u0435\u0440\u0435\u0432\u0456\u0440\u0435\u043D\u043E", "\u043F\u043E\u043F\u0435\u0440\u0435\u0434\u043D\u0456 \u0437\u0430\u0443\u0432\u0430\u0436\u0435\u043D\u043D\u044F \u043D\u0435 \u043F\u0435\u0440\u0435\u0432\u0456\u0440\u0435\u043D\u043E", "\u043F\u043E\u043F\u0435\u0440\u0435\u0434\u043D\u0456\u0445 \u0437\u0430\u0443\u0432\u0430\u0436\u0435\u043D\u044C \u043D\u0435 \u043F\u0435\u0440\u0435\u0432\u0456\u0440\u0435\u043D\u043E"])}`
+      ] : []
+    ]
+  },
+  es: {
+    severity: { critical: "Cr\xEDticos", major: "Importantes", minor: "Menores" },
+    fixPrompt: "Prompt para corregir todos los problemas",
+    reviewInfo: "Informaci\xF3n de la revisi\xF3n",
+    commit: "Commit",
+    compared: "Comparaci\xF3n",
+    reviewers: "Revisores",
+    verification: "Verificaci\xF3n",
+    closure: {
+      report_only: "solo informe, sin cierre autom\xE1tico",
+      pending: "cierre planificado",
+      blocked_partial_review: "cierre en espera de una revisi\xF3n completa",
+      not_eligible: "cierre autom\xE1tico no disponible",
+      native_resolved: "hilo ya resuelto"
+    },
+    verificationParts: labelledParts(
+      "Correcciones verificadas",
+      "Problemas anteriores a\xFAn abiertos",
+      "Problemas anteriores sin verificar"
+    )
+  },
+  pt: {
+    severity: { critical: "Cr\xEDticos", major: "Importantes", minor: "Menores" },
+    fixPrompt: "Prompt para corrigir todos os problemas",
+    reviewInfo: "Informa\xE7\xF5es da revis\xE3o",
+    commit: "Commit",
+    compared: "Compara\xE7\xE3o",
+    reviewers: "Revisores",
+    verification: "Verifica\xE7\xE3o",
+    closure: {
+      report_only: "apenas relat\xF3rio, sem fechamento autom\xE1tico",
+      pending: "fechamento planejado",
+      blocked_partial_review: "fechamento aguardando uma revis\xE3o completa",
+      not_eligible: "fechamento autom\xE1tico indispon\xEDvel",
+      native_resolved: "discuss\xE3o j\xE1 resolvida"
+    },
+    verificationParts: labelledParts(
+      "Corre\xE7\xF5es verificadas",
+      "Problemas anteriores ainda abertos",
+      "Problemas anteriores n\xE3o verificados"
+    )
+  },
+  fr: {
+    severity: { critical: "Critiques", major: "Majeurs", minor: "Mineurs" },
+    fixPrompt: "Prompt pour corriger tous les probl\xE8mes",
+    reviewInfo: "Informations sur la revue",
+    commit: "Commit",
+    compared: "Comparaison",
+    reviewers: "Relecteurs",
+    verification: "V\xE9rification",
+    closure: {
+      report_only: "rapport seul, sans cl\xF4ture automatique",
+      pending: "cl\xF4ture pr\xE9vue",
+      blocked_partial_review: "cl\xF4ture en attente d\u2019une revue compl\xE8te",
+      not_eligible: "cl\xF4ture automatique indisponible",
+      native_resolved: "discussion d\xE9j\xE0 r\xE9solue"
+    },
+    verificationParts: labelledParts(
+      "Corrections v\xE9rifi\xE9es",
+      "Probl\xE8mes pr\xE9c\xE9dents toujours ouverts",
+      "Probl\xE8mes pr\xE9c\xE9dents non v\xE9rifi\xE9s"
+    )
+  },
+  de: {
+    severity: { critical: "Kritisch", major: "Wichtig", minor: "Gering" },
+    fixPrompt: "Prompt zum Beheben aller Probleme",
+    reviewInfo: "Review-Info",
+    commit: "Commit",
+    compared: "Vergleich",
+    reviewers: "Reviewer",
+    verification: "Pr\xFCfung",
+    closure: {
+      report_only: "nur Bericht, keine automatische Schlie\xDFung",
+      pending: "Schlie\xDFung geplant",
+      blocked_partial_review: "Schlie\xDFung bis zu einem vollst\xE4ndigen Review zur\xFCckgestellt",
+      not_eligible: "automatische Schlie\xDFung nicht verf\xFCgbar",
+      native_resolved: "Diskussion bereits gel\xF6st"
+    },
+    verificationParts: labelledParts(
+      "Best\xE4tigte Korrekturen",
+      "Fr\xFChere Probleme weiterhin offen",
+      "Fr\xFChere Probleme nicht best\xE4tigt"
+    )
+  },
+  it: {
+    severity: { critical: "Critici", major: "Importanti", minor: "Minori" },
+    fixPrompt: "Prompt per correggere tutti i problemi",
+    reviewInfo: "Informazioni sulla review",
+    commit: "Commit",
+    compared: "Confronto",
+    reviewers: "Revisori",
+    verification: "Verifica",
+    closure: {
+      report_only: "solo report, nessuna chiusura automatica",
+      pending: "chiusura pianificata",
+      blocked_partial_review: "chiusura in attesa di una review completa",
+      not_eligible: "chiusura automatica non disponibile",
+      native_resolved: "discussione gi\xE0 risolta"
+    },
+    verificationParts: labelledParts(
+      "Correzioni verificate",
+      "Problemi precedenti ancora aperti",
+      "Problemi precedenti non verificati"
+    )
+  },
+  zh: {
+    severity: { critical: "\u4E25\u91CD", major: "\u91CD\u8981", minor: "\u6B21\u8981" },
+    fixPrompt: "\u4FEE\u590D\u5168\u90E8\u95EE\u9898\u7684\u63D0\u793A\u8BCD",
+    reviewInfo: "\u5BA1\u67E5\u4FE1\u606F",
+    commit: "\u63D0\u4EA4",
+    compared: "\u6BD4\u8F83",
+    reviewers: "\u5BA1\u67E5\u8005",
+    verification: "\u9A8C\u8BC1",
+    closure: {
+      report_only: "\u4EC5\u62A5\u544A\uFF0C\u4E0D\u81EA\u52A8\u5173\u95ED",
+      pending: "\u5DF2\u8BA1\u5212\u5173\u95ED",
+      blocked_partial_review: "\u7B49\u5F85\u5B8C\u6574\u5BA1\u67E5\u540E\u5173\u95ED",
+      not_eligible: "\u65E0\u6CD5\u81EA\u52A8\u5173\u95ED",
+      native_resolved: "\u8BA8\u8BBA\u5DF2\u89E3\u51B3"
+    },
+    verificationParts: labelledParts(
+      "\u5DF2\u9A8C\u8BC1\u7684\u4FEE\u590D",
+      "\u4ECD\u672A\u89E3\u51B3\u7684\u5148\u524D\u95EE\u9898",
+      "\u672A\u9A8C\u8BC1\u7684\u5148\u524D\u95EE\u9898"
+    )
+  },
+  ja: {
+    severity: { critical: "\u91CD\u5927", major: "\u91CD\u8981", minor: "\u8EFD\u5FAE" },
+    fixPrompt: "\u3059\u3079\u3066\u306E\u6307\u6458\u3092\u4FEE\u6B63\u3059\u308B\u30D7\u30ED\u30F3\u30D7\u30C8",
+    reviewInfo: "\u30EC\u30D3\u30E5\u30FC\u60C5\u5831",
+    commit: "\u30B3\u30DF\u30C3\u30C8",
+    compared: "\u6BD4\u8F03",
+    reviewers: "\u30EC\u30D3\u30E5\u30A2\u30FC",
+    verification: "\u691C\u8A3C",
+    closure: {
+      report_only: "\u30EC\u30DD\u30FC\u30C8\u306E\u307F\u3001\u81EA\u52D5\u30AF\u30ED\u30FC\u30BA\u306A\u3057",
+      pending: "\u30AF\u30ED\u30FC\u30BA\u4E88\u5B9A",
+      blocked_partial_review: "\u5B8C\u5168\u306A\u30EC\u30D3\u30E5\u30FC\u307E\u3067\u30AF\u30ED\u30FC\u30BA\u4FDD\u7559",
+      not_eligible: "\u81EA\u52D5\u30AF\u30ED\u30FC\u30BA\u4E0D\u53EF",
+      native_resolved: "\u30B9\u30EC\u30C3\u30C9\u306F\u89E3\u6C7A\u6E08\u307F"
+    },
+    verificationParts: labelledParts(
+      "\u78BA\u8A8D\u6E08\u307F\u306E\u4FEE\u6B63",
+      "\u672A\u89E3\u6C7A\u306E\u904E\u53BB\u306E\u6307\u6458",
+      "\u672A\u78BA\u8A8D\u306E\u904E\u53BB\u306E\u6307\u6458"
+    )
+  },
+  ko: {
+    severity: { critical: "\uCE58\uBA85\uC801", major: "\uC8FC\uC694", minor: "\uACBD\uBBF8" },
+    fixPrompt: "\uBAA8\uB4E0 \uC774\uC288 \uC218\uC815 \uD504\uB86C\uD504\uD2B8",
+    reviewInfo: "\uB9AC\uBDF0 \uC815\uBCF4",
+    commit: "\uCEE4\uBC0B",
+    compared: "\uBE44\uAD50",
+    reviewers: "\uB9AC\uBDF0\uC5B4",
+    verification: "\uAC80\uC99D",
+    closure: {
+      report_only: "\uBCF4\uACE0\uB9CC, \uC790\uB3D9 \uC885\uB8CC \uC5C6\uC74C",
+      pending: "\uC885\uB8CC \uC608\uC815",
+      blocked_partial_review: "\uC804\uCCB4 \uB9AC\uBDF0\uAE4C\uC9C0 \uC885\uB8CC \uBCF4\uB958",
+      not_eligible: "\uC790\uB3D9 \uC885\uB8CC \uBD88\uAC00",
+      native_resolved: "\uC2A4\uB808\uB4DC \uC774\uBBF8 \uD574\uACB0\uB428"
+    },
+    verificationParts: labelledParts(
+      "\uD655\uC778\uB41C \uC218\uC815",
+      "\uC544\uC9C1 \uC5F4\uB9B0 \uC774\uC804 \uC774\uC288",
+      "\uD655\uC778\uB418\uC9C0 \uC54A\uC740 \uC774\uC804 \uC774\uC288"
+    )
+  }
+};
+var summarySeverityOrder = [
+  "critical",
+  "major",
+  "minor"
+];
+function renderSeverityGroup(locale, severity, count2, entries) {
+  return [
+    "<details>",
+    `<summary>${severityEmoji[severity]} ${escapeHtml(sectionsCopy[locale].severity[severity])} (${count2})</summary>`,
+    "",
+    entries.join("\n\n"),
+    "",
+    "</details>"
+  ].join("\n");
+}
+var maxPromptLineChars = 600;
+function fixPromptLine(input) {
+  const title = promptText(input.title);
+  const message = promptText(input.message);
+  const comparable = (value) => value.replace(/[^\p{L}\p{N}]/gu, "").toLowerCase();
+  const text4 = !title || comparable(message).startsWith(comparable(title)) ? message || title : message ? `${title.replace(/[.:;]+$/u, "")}: ${message}` : title;
+  return capChars(
+    `${input.index}. [${input.severity}] ${promptText(input.location)} - ${text4}`,
+    maxPromptLineChars
+  );
+}
+function renderFixPrompt(locale, lines) {
+  const body2 = [
+    "Fix the following code review findings. Check each one against the current code first and skip any that no longer apply.",
+    "",
+    ...lines
+  ].join("\n");
+  const fence = "`".repeat(Math.max(3, countMaxConsecutiveBackticks(body2) + 1));
+  return [
+    "<details>",
+    `<summary>\u{1F916} ${escapeHtml(sectionsCopy[locale].fixPrompt)}</summary>`,
+    "",
+    `${fence}text`,
+    body2,
+    fence,
+    "",
+    "</details>"
+  ].join("\n");
+}
+function renderVerificationLine(locale, verification) {
+  if (!verification) return void 0;
+  const copy = sectionsCopy[locale];
+  const closure = [...new Set(verification.closureStatuses ?? [])].map((status) => copy.closure[status]).filter(Boolean).join("; ");
+  const parts = copy.verificationParts(
+    {
+      confirmedOpen: nonNegative(verification.confirmedOpen),
+      unverified: nonNegative(verification.unverified),
+      fixesVerified: nonNegative(verification.fixesVerified)
+    },
+    closure
+  );
+  return parts.length ? `**${copy.verification}:** ${escapeHtml(parts.join(" \xB7 "))}` : void 0;
+}
+function renderReviewInfo(locale, info3) {
+  if (!info3) return [];
+  const copy = sectionsCopy[locale];
+  const head = shortSha(info3.headSha);
+  const base = shortSha(info3.baseSha);
+  const models = [
+    ...new Set(
+      (info3.reviewerModels ?? []).map((model2) => promptText(model2)).filter(Boolean)
+    )
+  ];
+  const items = [
+    ...head ? [`- **${copy.commit}:** <code>${head}</code>`] : [],
+    ...head && base ? [`- **${copy.compared}:** <code>${base}...${head}</code>`] : [],
+    ...models.length ? [
+      `- **${copy.reviewers}:** ${models.map((model2) => `<code>${escapeCode(model2)}</code>`).join(", ")}`
+    ] : []
+  ];
+  return items.length ? [`<h6>${escapeHtml(copy.reviewInfo)}</h6>`, items.join("\n")] : [];
+}
+function shortSha(value) {
+  return value && /^[0-9a-f]{7,64}$/i.test(value) ? value.slice(0, 7).toLowerCase() : void 0;
+}
+function escapeCode(value) {
+  return escapeHtml(value).replaceAll("`", "&#96;").replaceAll("@", "&#64;").replaceAll("[", "&#91;").replaceAll("]", "&#93;");
+}
+function promptText(value) {
+  return Array.from(value, (char) => {
+    const code = char.codePointAt(0) ?? 0;
+    return code < 32 || code === 127 || code === 133 ? " " : char;
+  }).join("").replace(/`{3,}/g, "``").replace(/\s+/gu, " ").trim();
+}
+function capChars(value, max) {
+  const chars = Array.from(value);
+  return chars.length <= max ? value : `${chars.slice(0, max - 1).join("").trimEnd()}\u2026`;
+}
+function nonNegative(value) {
+  return Number.isSafeInteger(value) && value > 0 ? value : 0;
+}
+
 // src/output/reviewer-summary.ts
 var REVIEW_SUMMARY_STATUS_COMPLETE_MARKER = "<!-- reviewrouter:review-status:complete -->";
 var REVIEW_SUMMARY_STATUS_INCOMPLETE_MARKER = "<!-- reviewrouter:review-status:incomplete -->";
@@ -210433,12 +210839,6 @@ function reviewerSummaryCopy(language) {
 }
 function limitReviewerPostedMarkdown(value, maxChars = 65e3) {
   return limitUtf8(value, Math.min(maxSummaryBytes, maxChars));
-}
-function neutralizeDetailsMarkup(value) {
-  return value.replace(
-    /<\/?(?:details|summary)\b[^>]*>/gi,
-    (tag) => tag.replaceAll("<", "&lt;").replaceAll(">", "&gt;")
-  );
 }
 function reviewerSummarySourceFromPr(pr) {
   if (!pr.sourceRepositoryUrl) return void 0;
@@ -210537,6 +210937,8 @@ function renderReviewerSummaryMarkdown(input) {
     for (const warning3 of input.lifecycleWarnings ?? [])
       pushWarning(escapeMarkdownText(warning3));
   }
+  const verificationLine = renderVerificationLine(locale, input.verification);
+  if (verificationLine) lines.push("", verificationLine);
   const detailedLineages = new Set(
     input.findings.flatMap(
       (finding) => finding.lineageId ? [finding.lineageId] : []
@@ -210562,6 +210964,8 @@ function renderReviewerSummaryMarkdown(input) {
     }
   }
   const diagnostics = [];
+  for (const block of renderReviewInfo(locale, input.reviewInfo))
+    diagnostics.push("", block);
   const warningLines = lines.splice(0);
   if (input.coverage) {
     const coverage = input.coverage;
@@ -210733,27 +211137,49 @@ ${safeFindingBody(line2.message)}`
         `### ${findingGroupHeading(locale, kind, groupCount)}`,
         findingBudget
       );
-    for (const finding of group) {
-      const presentation = compactFindingPresentation(finding, locale);
-      const overview = compactFindingLine(
-        finding,
-        presentation.title,
-        input.source
-      );
-      const excerpt = findings.length <= 3 ? presentation.excerpt : "";
-      const preview = [
-        overview,
-        ...excerpt ? [
+    for (const severity of summarySeverityOrder) {
+      const members = group.filter((finding) => finding.severity === severity);
+      if (!members.length) continue;
+      const entries = [];
+      const fits = (entry) => utf8Bytes(
+        [
+          ...lines,
           "",
-          escapeMarkdownText(excerpt).replace(/^([#+-])/, "\\$1").replace(/^(\d+)([.)])(?=\s)/, "$1\\$2")
-        ] : []
-      ].join("\n");
-      const details2 = renderFindingDetails(copy, finding, chrome);
-      if (!append(`${preview}
+          renderSeverityGroup(locale, severity, members.length, [
+            ...entries,
+            entry
+          ])
+        ].join("\n")
+      ) + reserve <= findingBudget;
+      for (const finding of members) {
+        const presentation = compactFindingPresentation(finding, locale);
+        const overview = compactFindingLine(
+          finding,
+          presentation.title,
+          input.source
+        );
+        const excerpt = findings.length <= 3 ? presentation.excerpt : "";
+        const preview = [
+          overview,
+          ...excerpt ? [
+            "",
+            escapeMarkdownText(excerpt).replace(/^([#+-])/, "\\$1").replace(/^(\d+)([.)])(?=\s)/, "$1\\$2")
+          ] : []
+        ].join("\n");
+        const full = `${preview}
 
-${details2}`, findingBudget)) {
-        append(preview, findingBudget);
+${renderFindingDetails(copy, finding, chrome)}`;
+        if (fits(full)) entries.push(full);
+        else if (fits(preview)) {
+          entries.push(preview);
+          omitted = true;
+        } else omitted = true;
       }
+      if (entries.length)
+        append(
+          renderSeverityGroup(locale, severity, members.length, entries),
+          findingBudget
+        );
     }
     if (kind === "rechecked" && historyLines[0].length)
       append(historyLines[0].join("\n"));
@@ -210764,6 +211190,25 @@ ${details2}`, findingBudget)) {
 
 ${historyLines[1].join("\n")}`
     );
+  if (findings.length) {
+    const promptLines = [];
+    for (const [index, finding] of findings.entries()) {
+      const line2 = fixPromptLine({
+        index: index + 1,
+        severity: finding.severity,
+        location: findingLocationLabel(finding),
+        title: finding.title,
+        message: finding.message
+      });
+      const candidate = renderFixPrompt(locale, [...promptLines, line2]);
+      if (utf8Bytes([...lines, "", candidate].join("\n")) + reserve > findingBudget) {
+        omitted = true;
+        break;
+      }
+      promptLines.push(line2);
+    }
+    if (promptLines.length) append(renderFixPrompt(locale, promptLines));
+  }
   const details = [];
   for (const block of markdownBlocks(diagnostics.join("\n"))) {
     const candidate = `<details>
@@ -210994,20 +211439,6 @@ function formatSeverityCounts(counts) {
   ].filter(([, count2]) => count2 > 0).map(([label, count2]) => `${count2} ${label}`);
   return parts.length > 0 ? parts.join(", ") : "0";
 }
-function slavicFindingWord(count2, forms) {
-  const mod100 = count2 % 100;
-  const mod10 = count2 % 10;
-  if (mod100 >= 11 && mod100 <= 14) {
-    return forms[2];
-  }
-  if (mod10 === 1) {
-    return forms[0];
-  }
-  if (mod10 >= 2 && mod10 <= 4) {
-    return forms[1];
-  }
-  return forms[2];
-}
 function englishFindingWord(count2) {
   return count2 === 1 ? "finding" : "findings";
 }
@@ -211098,7 +211529,7 @@ var copies = {
     noFindingsHeading: "## \u0417\u0430\u043C\u0435\u0447\u0430\u043D\u0438\u0439 \u043D\u0435\u0442",
     limitedNoFindingsHeading: "## \u0412 \u043F\u0440\u043E\u0432\u0435\u0440\u0435\u043D\u043D\u044B\u0445 \u0444\u0430\u0439\u043B\u0430\u0445 \u0437\u0430\u043C\u0435\u0447\u0430\u043D\u0438\u0439 \u043D\u0435\u0442",
     dismissedNote: (count2) => `\u0417\u0430\u043C\u0435\u0447\u0430\u043D\u0438\u0439 \u043E\u0442\u043A\u043B\u043E\u043D\u0435\u043D\u043E: ${count2}. \u041F\u0440\u0438\u0447\u0438\u043D\u0430 \u2014 \u043A\u043E\u043C\u0430\u043D\u0434\u0430 \`/rr skip\` \u0441\u043E\u043F\u0440\u043E\u0432\u043E\u0436\u0434\u0430\u044E\u0449\u0435\u0433\u043E \u0438\u043B\u0438 \u0430\u0434\u043C\u0438\u043D\u0438\u0441\u0442\u0440\u0430\u0442\u043E\u0440\u0430.`,
-    findingsHeading: (counts) => `## ${counts.total} ${slavicFindingWord(counts.total, ["\u0437\u0430\u043C\u0435\u0447\u0430\u043D\u0438\u0435", "\u0437\u0430\u043C\u0435\u0447\u0430\u043D\u0438\u044F", "\u0437\u0430\u043C\u0435\u0447\u0430\u043D\u0438\u0439"])} (${formatSeverityCounts(counts)})`,
+    findingsHeading: (counts) => `## ${counts.total} ${slavicPlural(counts.total, ["\u0437\u0430\u043C\u0435\u0447\u0430\u043D\u0438\u0435", "\u0437\u0430\u043C\u0435\u0447\u0430\u043D\u0438\u044F", "\u0437\u0430\u043C\u0435\u0447\u0430\u043D\u0438\u0439"])} (${formatSeverityCounts(counts)})`,
     incompleteCauseHeading: "**\u041F\u043E\u0447\u0435\u043C\u0443 \u0440\u0435\u0432\u044C\u044E \u043D\u0435 \u0437\u0430\u0432\u0435\u0440\u0448\u0435\u043D\u043E:**",
     incompleteCauses: {
       review_main_incomplete: "\u041D\u0435 \u043F\u043E\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0435\u043D\u043E \u0437\u0430\u0432\u0435\u0440\u0448\u0435\u043D\u0438\u0435 \u0432\u0441\u0435\u0439 \u043E\u0431\u044F\u0437\u0430\u0442\u0435\u043B\u044C\u043D\u043E\u0439 \u0440\u0430\u0431\u043E\u0442\u044B \u043F\u043E \u0440\u0435\u0432\u044C\u044E.",
@@ -211115,12 +211546,12 @@ var copies = {
     providerFailures: (failed, planned) => `\u041D\u0435 \u0441\u0440\u0430\u0431\u043E\u0442\u0430\u043B\u0438 ${failed} \u0438\u0437 ${planned} \u043F\u0440\u043E\u0432\u0430\u0439\u0434\u0435\u0440\u043E\u0432 \u0440\u0435\u0432\u044C\u044E.`,
     location: "\u041C\u0435\u0441\u0442\u043E",
     fix: "\u0418\u0441\u043F\u0440\u0430\u0432\u043B\u0435\u043D\u0438\u0435",
-    incompleteHeading: (count2) => `## \u0420\u0435\u0432\u044C\u044E \u043D\u0435 \u0437\u0430\u0432\u0435\u0440\u0448\u0435\u043D\u043E \u2014 ${count2} ${slavicFindingWord(count2, ["\u043F\u0440\u0435\u0434\u0432\u0430\u0440\u0438\u0442\u0435\u043B\u044C\u043D\u043E\u0435 \u0437\u0430\u043C\u0435\u0447\u0430\u043D\u0438\u0435", "\u043F\u0440\u0435\u0434\u0432\u0430\u0440\u0438\u0442\u0435\u043B\u044C\u043D\u044B\u0445 \u0437\u0430\u043C\u0435\u0447\u0430\u043D\u0438\u044F", "\u043F\u0440\u0435\u0434\u0432\u0430\u0440\u0438\u0442\u0435\u043B\u044C\u043D\u044B\u0445 \u0437\u0430\u043C\u0435\u0447\u0430\u043D\u0438\u0439"])}`,
+    incompleteHeading: (count2) => `## \u0420\u0435\u0432\u044C\u044E \u043D\u0435 \u0437\u0430\u0432\u0435\u0440\u0448\u0435\u043D\u043E \u2014 ${count2} ${slavicPlural(count2, ["\u043F\u0440\u0435\u0434\u0432\u0430\u0440\u0438\u0442\u0435\u043B\u044C\u043D\u043E\u0435 \u0437\u0430\u043C\u0435\u0447\u0430\u043D\u0438\u0435", "\u043F\u0440\u0435\u0434\u0432\u0430\u0440\u0438\u0442\u0435\u043B\u044C\u043D\u044B\u0445 \u0437\u0430\u043C\u0435\u0447\u0430\u043D\u0438\u044F", "\u043F\u0440\u0435\u0434\u0432\u0430\u0440\u0438\u0442\u0435\u043B\u044C\u043D\u044B\u0445 \u0437\u0430\u043C\u0435\u0447\u0430\u043D\u0438\u0439"])}`,
     incompleteNote: "\u0418\u043D\u043B\u0430\u0439\u043D-\u043A\u043E\u043C\u043C\u0435\u043D\u0442\u0430\u0440\u0438\u0438 \u0438 \u0438\u0437\u043C\u0435\u043D\u0435\u043D\u0438\u044F lifecycle \u043D\u0435 \u043F\u0443\u0431\u043B\u0438\u043A\u043E\u0432\u0430\u043B\u0438\u0441\u044C: \u043F\u043E\u043A\u0440\u044B\u0442\u0438\u0435 \u0440\u0435\u0432\u044C\u044E \u043D\u0435 \u0437\u0430\u0432\u0435\u0440\u0448\u0435\u043D\u043E.",
     coverageHeading: "### \u041F\u043E\u043A\u0440\u044B\u0442\u0438\u0435 \u043D\u0435 \u0437\u0430\u0432\u0435\u0440\u0448\u0435\u043D\u043E",
     manifestHeading: "### \u041F\u043E\u043A\u0440\u044B\u0442\u0438\u0435 \u0444\u0430\u0439\u043B\u043E\u0432",
-    moreFiles: (count2) => `**\u0415\u0449\u0451 ${count2} ${slavicFindingWord(count2, ["\u0444\u0430\u0439\u043B", "\u0444\u0430\u0439\u043B\u0430", "\u0444\u0430\u0439\u043B\u043E\u0432"])} \u043D\u0435 \u043F\u043E\u043A\u0430\u0437\u0430\u043D\u043E.**`,
-    moreFindings: (count2) => `**\u0415\u0449\u0451 ${count2} ${slavicFindingWord(count2, ["\u0437\u0430\u043C\u0435\u0447\u0430\u043D\u0438\u0435", "\u0437\u0430\u043C\u0435\u0447\u0430\u043D\u0438\u044F", "\u0437\u0430\u043C\u0435\u0447\u0430\u043D\u0438\u0439"])} \u043D\u0435 \u0432\u043B\u0435\u0437\u043B\u0438 \u0432 \u044D\u0442\u043E \u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u0435 \u0438\u0437\u2011\u0437\u0430 \u043B\u0438\u043C\u0438\u0442\u0430 \u0440\u0430\u0437\u043C\u0435\u0440\u0430.**`,
+    moreFiles: (count2) => `**\u0415\u0449\u0451 ${count2} ${slavicPlural(count2, ["\u0444\u0430\u0439\u043B", "\u0444\u0430\u0439\u043B\u0430", "\u0444\u0430\u0439\u043B\u043E\u0432"])} \u043D\u0435 \u043F\u043E\u043A\u0430\u0437\u0430\u043D\u043E.**`,
+    moreFindings: (count2) => `**\u0415\u0449\u0451 ${count2} ${slavicPlural(count2, ["\u0437\u0430\u043C\u0435\u0447\u0430\u043D\u0438\u0435", "\u0437\u0430\u043C\u0435\u0447\u0430\u043D\u0438\u044F", "\u0437\u0430\u043C\u0435\u0447\u0430\u043D\u0438\u0439"])} \u043D\u0435 \u0432\u043B\u0435\u0437\u043B\u0438 \u0432 \u044D\u0442\u043E \u0441\u043E\u043E\u0431\u0449\u0435\u043D\u0438\u0435 \u0438\u0437\u2011\u0437\u0430 \u043B\u0438\u043C\u0438\u0442\u0430 \u0440\u0430\u0437\u043C\u0435\u0440\u0430.**`,
     lifecycle: {
       resolved: "\u0441\u043D\u044F\u0442\u043E",
       active: "\u043E\u0441\u0442\u0430\u0451\u0442\u0441\u044F \u0430\u043A\u0442\u0443\u0430\u043B\u044C\u043D\u044B\u043C",
@@ -211133,7 +211564,7 @@ var copies = {
     noFindingsHeading: "## \u0417\u0430\u0443\u0432\u0430\u0436\u0435\u043D\u044C \u043D\u0435\u043C\u0430\u0454",
     limitedNoFindingsHeading: "## \u0423 \u043F\u0435\u0440\u0435\u0432\u0456\u0440\u0435\u043D\u0438\u0445 \u0444\u0430\u0439\u043B\u0430\u0445 \u0437\u0430\u0443\u0432\u0430\u0436\u0435\u043D\u044C \u043D\u0435\u043C\u0430\u0454",
     dismissedNote: (count2) => `\u0412\u0456\u0434\u0445\u0438\u043B\u0435\u043D\u043E \u0437\u0430\u0443\u0432\u0430\u0436\u0435\u043D\u044C: ${count2}. \u041F\u0440\u0438\u0447\u0438\u043D\u0430 \u2014 \u043A\u043E\u043C\u0430\u043D\u0434\u0430 \`/rr skip\` \u0441\u0443\u043F\u0440\u043E\u0432\u043E\u0434\u0436\u0443\u0432\u0430\u0447\u0430 \u0430\u0431\u043E \u0430\u0434\u043C\u0456\u043D\u0456\u0441\u0442\u0440\u0430\u0442\u043E\u0440\u0430.`,
-    findingsHeading: (counts) => `## ${counts.total} ${slavicFindingWord(counts.total, ["\u0437\u0430\u0443\u0432\u0430\u0436\u0435\u043D\u043D\u044F", "\u0437\u0430\u0443\u0432\u0430\u0436\u0435\u043D\u043D\u044F", "\u0437\u0430\u0443\u0432\u0430\u0436\u0435\u043D\u044C"])} (${formatSeverityCounts(counts)})`,
+    findingsHeading: (counts) => `## ${counts.total} ${slavicPlural(counts.total, ["\u0437\u0430\u0443\u0432\u0430\u0436\u0435\u043D\u043D\u044F", "\u0437\u0430\u0443\u0432\u0430\u0436\u0435\u043D\u043D\u044F", "\u0437\u0430\u0443\u0432\u0430\u0436\u0435\u043D\u044C"])} (${formatSeverityCounts(counts)})`,
     incompleteCauseHeading: "**\u0427\u043E\u043C\u0443 \u0440\u0435\u0432'\u044E \u043D\u0435 \u0437\u0430\u0432\u0435\u0440\u0448\u0435\u043D\u043E:**",
     incompleteCauses: {
       review_main_incomplete: "\u0417\u0430\u0432\u0435\u0440\u0448\u0435\u043D\u043D\u044F \u0432\u0441\u0456\u0454\u0457 \u043E\u0431\u043E\u0432\u2019\u044F\u0437\u043A\u043E\u0432\u043E\u0457 \u0440\u043E\u0431\u043E\u0442\u0438 \u0437 \u0440\u0435\u0432\u2019\u044E \u043D\u0435 \u043F\u0456\u0434\u0442\u0432\u0435\u0440\u0434\u0436\u0435\u043D\u043E.",
@@ -211150,12 +211581,12 @@ var copies = {
     providerFailures: (failed, planned) => `\u041D\u0435 \u0441\u043F\u0440\u0430\u0446\u044E\u0432\u0430\u043B\u0438 ${failed} \u0437 ${planned} \u043F\u0440\u043E\u0432\u0430\u0439\u0434\u0435\u0440\u0456\u0432 \u0440\u0435\u0432\u2019\u044E.`,
     location: "\u041C\u0456\u0441\u0446\u0435",
     fix: "\u0412\u0438\u043F\u0440\u0430\u0432\u043B\u0435\u043D\u043D\u044F",
-    incompleteHeading: (count2) => `## \u0420\u0435\u0432\u2019\u044E \u043D\u0435 \u0437\u0430\u0432\u0435\u0440\u0448\u0435\u043D\u043E \u2014 ${count2} ${slavicFindingWord(count2, ["\u043F\u043E\u043F\u0435\u0440\u0435\u0434\u043D\u0454 \u0437\u0430\u0443\u0432\u0430\u0436\u0435\u043D\u043D\u044F", "\u043F\u043E\u043F\u0435\u0440\u0435\u0434\u043D\u0456 \u0437\u0430\u0443\u0432\u0430\u0436\u0435\u043D\u043D\u044F", "\u043F\u043E\u043F\u0435\u0440\u0435\u0434\u043D\u0456\u0445 \u0437\u0430\u0443\u0432\u0430\u0436\u0435\u043D\u044C"])}`,
+    incompleteHeading: (count2) => `## \u0420\u0435\u0432\u2019\u044E \u043D\u0435 \u0437\u0430\u0432\u0435\u0440\u0448\u0435\u043D\u043E \u2014 ${count2} ${slavicPlural(count2, ["\u043F\u043E\u043F\u0435\u0440\u0435\u0434\u043D\u0454 \u0437\u0430\u0443\u0432\u0430\u0436\u0435\u043D\u043D\u044F", "\u043F\u043E\u043F\u0435\u0440\u0435\u0434\u043D\u0456 \u0437\u0430\u0443\u0432\u0430\u0436\u0435\u043D\u043D\u044F", "\u043F\u043E\u043F\u0435\u0440\u0435\u0434\u043D\u0456\u0445 \u0437\u0430\u0443\u0432\u0430\u0436\u0435\u043D\u044C"])}`,
     incompleteNote: "\u0406\u043D\u043B\u0430\u0439\u043D-\u043A\u043E\u043C\u0435\u043D\u0442\u0430\u0440\u0456 \u0442\u0430 \u0437\u043C\u0456\u043D\u0438 lifecycle \u043D\u0435 \u043F\u0443\u0431\u043B\u0456\u043A\u0443\u0432\u0430\u043B\u0438\u0441\u044F: \u043F\u043E\u043A\u0440\u0438\u0442\u0442\u044F \u0440\u0435\u0432\u2019\u044E \u043D\u0435 \u0437\u0430\u0432\u0435\u0440\u0448\u0435\u043D\u043E.",
     coverageHeading: "### \u041F\u043E\u043A\u0440\u0438\u0442\u0442\u044F \u043D\u0435 \u0437\u0430\u0432\u0435\u0440\u0448\u0435\u043D\u043E",
     manifestHeading: "### \u041F\u043E\u043A\u0440\u0438\u0442\u0442\u044F \u0444\u0430\u0439\u043B\u0456\u0432",
-    moreFiles: (count2) => `**\u0429\u0435 ${count2} ${slavicFindingWord(count2, ["\u0444\u0430\u0439\u043B", "\u0444\u0430\u0439\u043B\u0438", "\u0444\u0430\u0439\u043B\u0456\u0432"])} \u043D\u0435 \u043F\u043E\u043A\u0430\u0437\u0430\u043D\u043E.**`,
-    moreFindings: (count2) => `**\u0429\u0435 ${count2} ${slavicFindingWord(count2, ["\u0437\u0430\u0443\u0432\u0430\u0436\u0435\u043D\u043D\u044F", "\u0437\u0430\u0443\u0432\u0430\u0436\u0435\u043D\u043D\u044F", "\u0437\u0430\u0443\u0432\u0430\u0436\u0435\u043D\u044C"])} \u043D\u0435 \u0432\u043C\u0456\u0441\u0442\u0438\u043B\u0438\u0441\u044F \u0432 \u0446\u0435 \u043F\u043E\u0432\u0456\u0434\u043E\u043C\u043B\u0435\u043D\u043D\u044F \u0447\u0435\u0440\u0435\u0437 \u043B\u0456\u043C\u0456\u0442 \u0440\u043E\u0437\u043C\u0456\u0440\u0443.**`,
+    moreFiles: (count2) => `**\u0429\u0435 ${count2} ${slavicPlural(count2, ["\u0444\u0430\u0439\u043B", "\u0444\u0430\u0439\u043B\u0438", "\u0444\u0430\u0439\u043B\u0456\u0432"])} \u043D\u0435 \u043F\u043E\u043A\u0430\u0437\u0430\u043D\u043E.**`,
+    moreFindings: (count2) => `**\u0429\u0435 ${count2} ${slavicPlural(count2, ["\u0437\u0430\u0443\u0432\u0430\u0436\u0435\u043D\u043D\u044F", "\u0437\u0430\u0443\u0432\u0430\u0436\u0435\u043D\u043D\u044F", "\u0437\u0430\u0443\u0432\u0430\u0436\u0435\u043D\u044C"])} \u043D\u0435 \u0432\u043C\u0456\u0441\u0442\u0438\u043B\u0438\u0441\u044F \u0432 \u0446\u0435 \u043F\u043E\u0432\u0456\u0434\u043E\u043C\u043B\u0435\u043D\u043D\u044F \u0447\u0435\u0440\u0435\u0437 \u043B\u0456\u043C\u0456\u0442 \u0440\u043E\u0437\u043C\u0456\u0440\u0443.**`,
     lifecycle: {
       resolved: "\u0437\u043D\u044F\u0442\u043E",
       active: "\u0437\u0430\u043B\u0438\u0448\u0430\u0454\u0442\u044C\u0441\u044F \u0430\u043A\u0442\u0443\u0430\u043B\u044C\u043D\u0438\u043C",
@@ -211871,15 +212302,6 @@ function compareCoverageManifestFiles(left, right) {
 }
 function isRawLimitationToken(value) {
   return /^[a-z_]+:/.test(value);
-}
-function escapeMarkdownText(value) {
-  return neutralizeDetailsMarkup(escapeHtml(value)).replace(
-    /[\\`*_{}[\]()|]/g,
-    "\\$&"
-  );
-}
-function escapeHtml(value) {
-  return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
 }
 function escapeCoverageManifestPath(value) {
   const sanitized = Array.from(value, (char) => {
@@ -212831,6 +213253,7 @@ var LegacyReviewProjectionPolicyAdapter = class {
       incomplete: query.coverage.state === "partial" /* Partial */ || query.reviewPresentation?.state === "incomplete",
       metrics: review.metrics
     });
+    const verification = query.reviewPresentation?.verification;
     let summaryBody = limitReviewerPostedMarkdown(
       renderReviewerSummaryMarkdown({
         ...this.summaryOptions,
@@ -212862,7 +213285,20 @@ var LegacyReviewProjectionPolicyAdapter = class {
           limitations: query.coverage.limitations,
           files: query.coverage.files
         },
-        lifecycle: lifecycleLinesForSummary(query.occurrences, query.lifecycle)
+        lifecycle: lifecycleLinesForSummary(query.occurrences, query.lifecycle),
+        ...verification ? {
+          verification: {
+            ...verification,
+            closureStatuses: (query.lifecycle?.facts ?? []).flatMap(
+              (fact) => fact.verification?.confirmationState === "fix_confirmed_thread_open" ? [fact.verification.mutationStatus] : []
+            )
+          }
+        } : {},
+        reviewInfo: {
+          headSha: query.scope.reviewedHeadSha,
+          baseSha: query.scope.baseSha,
+          ...query.reviewerModels ? { reviewerModels: query.reviewerModels } : {}
+        }
       })
     );
     if (pendingAgreement > 0) {
@@ -212871,22 +213307,6 @@ var LegacyReviewProjectionPolicyAdapter = class {
           `**Reviewer agreement:** ${pendingAgreement} finding(s) have fewer than ${this.config.inlineMinAgreement} independent reviewer votes. They remain visible in this summary, not inline; configured severity checks can still apply.`,
           "",
           summaryBody
-        ].join("\n")
-      );
-    }
-    const verification = query.reviewPresentation?.verification;
-    if (verification) {
-      const fixes = query.lifecycle?.facts.filter(
-        (fact) => fact.verification?.confirmationState === "fix_confirmed_thread_open"
-      ) ?? [];
-      const statuses = [
-        ...new Set(fixes.map((fact) => fact.verification.mutationStatus))
-      ];
-      summaryBody = limitReviewerPostedMarkdown(
-        [
-          summaryBody,
-          "",
-          `${verification.confirmedOpen} previous findings confirmed open; ${verification.unverified} unverified. ${verification.fixesVerified} fixes verified. Closure status as of projection: ${statuses.length ? statuses.map((status) => ({ report_only: "report-only; no automatic closure", pending: "closure planned", blocked_partial_review: "held for complete discovery", not_eligible: "automatic closure unavailable", native_resolved: "native closure confirmed" })[status]).join("; ") : "no verified fix candidates"}.`
         ].join("\n")
       );
     }
@@ -213714,6 +214134,20 @@ var ProductionReviewProjectionCommandFactory = class {
     const comparisonBaseline = input.comparisonBaseline?.sourceReviewedHeadSha !== this.input.authorizationFacts.headSha ? input.comparisonBaseline : null;
     const providerQuota = this.input.providerQuota?.();
     const providerFailure = this.input.providerFailure?.();
+    const reviewerModels = Object.freeze(
+      [
+        ...new Set(
+          assignments.filter(
+            (assignment) => assignment.taskKind === "finding_discovery" && evidence.has(assignment.workSlotId)
+          ).flatMap((assignment) => {
+            const model2 = this.input.reviewerModels?.get(
+              assignment.providerVoteIdentityHash ?? ""
+            );
+            return model2 ? [model2] : [];
+          })
+        )
+      ].sort(compareCodeUnits8)
+    );
     return Object.freeze({
       projectionPolicyVersion: this.input.lifecycleVerification ? "review-projection-policy.v7-lifecycle-verification" : productionReviewProjectionPolicyVersion,
       ...lifecycleVerification ? { lifecycleVerification } : {},
@@ -213743,6 +214177,7 @@ var ProductionReviewProjectionCommandFactory = class {
         )
       } : {},
       ...providerFailure ? { providerFailure } : {},
+      ...reviewerModels.length ? { reviewerModels } : {},
       currentFindings: Object.freeze(
         findings.sort(
           (left, right) => compareCodeUnits8(left.sourceFindingId, right.sourceFindingId)

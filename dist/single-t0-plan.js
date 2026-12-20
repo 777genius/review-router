@@ -210777,7 +210777,7 @@ function escapeCode(value) {
 function promptText(value) {
   return Array.from(value, (char) => {
     const code = char.codePointAt(0) ?? 0;
-    return code < 32 || code === 127 ? " " : char;
+    return code < 32 || code === 127 || code === 133 ? " " : char;
   }).join("").replace(/`{3,}/g, "``").replace(/\s+/gu, " ").trim();
 }
 function capChars(value, max) {
@@ -211201,7 +211201,7 @@ ${historyLines[1].join("\n")}`
         message: finding.message
       });
       const candidate = renderFixPrompt(locale, [...promptLines, line2]);
-      if (utf8Bytes([...lines, "", candidate].join("\n")) + reserve > maxSummaryBytes) {
+      if (utf8Bytes([...lines, "", candidate].join("\n")) + reserve > findingBudget) {
         omitted = true;
         break;
       }

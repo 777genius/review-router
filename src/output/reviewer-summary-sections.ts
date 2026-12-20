@@ -497,7 +497,8 @@ function escapeCode(value: string): string {
 function promptText(value: string): string {
   return Array.from(value, (char) => {
     const code = char.codePointAt(0) ?? 0;
-    return code < 0x20 || code === 0x7f ? ' ' : char;
+    // C0, DEL and NEL: line breaks for some consumers (e.g. splitlines).
+    return code < 0x20 || code === 0x7f || code === 0x85 ? ' ' : char;
   })
     .join('')
     .replace(/`{3,}/g, '``')

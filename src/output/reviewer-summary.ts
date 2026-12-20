@@ -765,9 +765,10 @@ export function renderReviewerSummaryMarkdown(
         message: finding.message,
       });
       const candidate = renderFixPrompt(locale, [...promptLines, line]);
+      // The findings budget keeps room for the Review details disclosure.
       if (
         utf8Bytes([...lines, '', candidate].join('\n')) + reserve >
-        maxSummaryBytes
+        findingBudget
       ) {
         omitted = true;
         break;

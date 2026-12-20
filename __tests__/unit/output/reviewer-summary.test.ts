@@ -1617,7 +1617,12 @@ describe('compact summary sections', () => {
           message:
             'Close it:\n\n````\n```\n</details><img src=x>\n```\n````\nthen `x`.',
         },
-        { ...base, severity: 'minor', title: 'Second', message: 'Line\r\ntwo' },
+        {
+          ...base,
+          severity: 'minor',
+          title: 'Second',
+          message: 'Line\r\ntwo\u0085three',
+        },
       ],
     });
     const prompt = fixPrompt(markdown);
@@ -1632,12 +1637,46 @@ describe('compact summary sections', () => {
       expect.stringMatching(
         /^1\. \[critical\] src\/auth\.ts:44 - Tenant filter missing: Close it: .*<\/details><img src=x>.* then `x`\.$/
       ),
-      '2. [minor] src/auth.ts:44 - Second: Line two',
+      '2. [minor] src/auth.ts:44 - Second: Line two three',
     ]);
     // Nothing after the prompt is swallowed by an unterminated fence.
     expect(markdown.slice(markdown.indexOf(fence + 'text'))).toContain(
       '<summary>Review details</summary>'
     );
+  });
+
+  it('never lets the fix prompt displace the review details disclosure', () => {
+    const markdown = renderReviewerSummaryMarkdown({
+      language: 'en',
+      metrics: { ...metrics, totalFindings: 45, critical: 45, minor: 0 },
+      findings: Array.from({ length: 45 }, (_, index) => ({
+        ...base,
+        title: `Finding ${index}`,
+        message: 'x '.repeat(400),
+      })),
+      reviewInfo: { headSha: 'abcdef1234567890abcdef1234567890abcdef12' },
+      coverage: {
+        complete: true,
+        totalFiles: 40,
+        reviewedFiles: 40,
+        unreviewedFiles: 0,
+        mode: 'full',
+        limitations: [],
+        files: Array.from({ length: 40 }, (_, index) => ({
+          path: `src/compacted-${index}.ts`,
+          status: 'compacted',
+        })),
+      },
+    });
+    expect(Buffer.byteLength(markdown)).toBeLessThanOrEqual(59_000);
+    expect(markdown).toContain(
+      '<summary>🤖 Prompt to fix all issues</summary>'
+    );
+    const details = markdown.slice(
+      markdown.indexOf('<summary>Review details</summary>')
+    );
+    expect(details).toContain('<h6>Review info</h6>');
+    expect(details).toContain('src/compacted-39.ts');
   });
 
   it('groups findings by severity under counted disclosures', () => {

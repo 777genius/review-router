@@ -1254,7 +1254,7 @@ const copies: Record<ReviewerSummaryLocale, ReviewerSummaryCopy> = {
         'The review stopped before completing its review rounds.',
       review_phase_incomplete: 'A review phase could not be completed.',
       attempt_budget_exhausted:
-        'The review provider did not produce accepted evidence.',
+        'The review provider did not return a result we could use.',
       not_runnable: 'A required review unit could not be run at all.',
       provider_lane_busy:
         'The review provider stayed unavailable (busy or at capacity) for the entire run.',

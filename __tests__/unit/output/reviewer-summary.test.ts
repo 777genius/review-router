@@ -228,7 +228,7 @@ describe('reviewer summary markdown', () => {
 
     expect(markdown).toContain('**Why the review is incomplete:**');
     expect(markdown).toContain(
-      'The review provider did not produce accepted evidence'
+      'The review provider did not return a result we could use'
     );
     expect(markdown).toContain(
       'The review ran out of its execution time budget'

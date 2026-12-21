@@ -143669,7 +143669,7 @@ function providerFailureMessage(notice, incompleteReview = false) {
     return incompleteReview ? "The review used its whole allowance of model requests before it reached every file. This review is incomplete and does not approve the changes." : "The review used its whole allowance of model requests before it finished. The result is incomplete.";
   if (notice !== "upstream_failure" && notice !== "upstream_failure_unknown" && notice !== "request_outcome_unknown")
     return void 0;
-  return (notice === "request_outcome_unknown" ? "The review request did not produce a confirmed result. " : "The review provider could not return a usable result. ") + (notice === "upstream_failure_unknown" ? "The outcome of the failed provider request is unknown. " : notice === "request_outcome_unknown" ? "The request may have reached the provider. " : "") + (notice === "upstream_failure_unknown" || notice === "request_outcome_unknown" ? "Automatic retry was withheld to avoid running the request twice. " : "") + (incompleteReview ? "This review is incomplete and does not approve the changes. " : "An incomplete review does not approve the changes. ") + (notice === "upstream_failure_unknown" || notice === "request_outcome_unknown" ? "The earlier provider request may still be running after this GitHub run finishes. Starting a new review may repeat that work." : "Wait for this run to finish, then start a new review.");
+  return (notice === "request_outcome_unknown" ? "The review service could not confirm the result. " : "The review provider did not return a usable result. ") + (notice === "upstream_failure_unknown" ? "The request outcome is unknown. " : notice === "request_outcome_unknown" ? "The request may have reached the provider. " : "") + (notice === "upstream_failure_unknown" || notice === "request_outcome_unknown" ? "ReviewRouter did not retry automatically to avoid duplicate work. " : "") + (incompleteReview ? "This review is incomplete and does not approve the changes. " : "An incomplete review does not approve the changes. ") + (notice === "upstream_failure_unknown" || notice === "request_outcome_unknown" ? "The earlier request may still be running after this GitHub run finishes. Starting a new review may repeat that work." : "Wait for this run to finish, then start a new review.");
 }
 
 // src/finding-revalidation/domain/resolve-confidence-policy.ts
@@ -146210,7 +146210,7 @@ var copies = {
       review_main_incomplete: "Completion of all required review work was not confirmed.",
       review_round_incomplete: "The review stopped before completing its review rounds.",
       review_phase_incomplete: "A review phase could not be completed.",
-      attempt_budget_exhausted: "The review provider did not produce accepted evidence.",
+      attempt_budget_exhausted: "The review provider did not return a result we could use.",
       not_runnable: "A required review unit could not be run at all.",
       provider_lane_busy: "The review provider stayed unavailable (busy or at capacity) for the entire run.",
       investigation_deferred: "A context investigation was deferred, so the review could not cover everything.",
@@ -243160,7 +243160,7 @@ var ProductionReviewProjectionCommandFactory = class {
               {
                 path: path40,
                 status: "unreviewed",
-                reason: exhaustedWorkSlots.has(assignment.workSlotId) ? "required work slot exhausted before producing accepted evidence" : "required work slot produced no accepted evidence"
+                reason: exhaustedWorkSlots.has(assignment.workSlotId) ? "the review did not finish for this file" : "no review result was available for this file"
               },
               true
             );

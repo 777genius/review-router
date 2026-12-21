@@ -74,23 +74,23 @@ export function providerFailureMessage(
     return undefined;
   return (
     (notice === 'request_outcome_unknown'
-      ? 'The review request did not produce a confirmed result. '
-      : 'The review provider could not return a usable result. ') +
+      ? 'The review service could not confirm the result. '
+      : 'The review provider did not return a usable result. ') +
     (notice === 'upstream_failure_unknown'
-      ? 'The outcome of the failed provider request is unknown. '
+      ? 'The request outcome is unknown. '
       : notice === 'request_outcome_unknown'
         ? 'The request may have reached the provider. '
         : '') +
     (notice === 'upstream_failure_unknown' ||
     notice === 'request_outcome_unknown'
-      ? 'Automatic retry was withheld to avoid running the request twice. '
+      ? 'ReviewRouter did not retry automatically to avoid duplicate work. '
       : '') +
     (incompleteReview
       ? 'This review is incomplete and does not approve the changes. '
       : 'An incomplete review does not approve the changes. ') +
     (notice === 'upstream_failure_unknown' ||
     notice === 'request_outcome_unknown'
-      ? 'The earlier provider request may still be running after this GitHub run finishes. Starting a new review may repeat that work.'
+      ? 'The earlier request may still be running after this GitHub run finishes. Starting a new review may repeat that work.'
       : 'Wait for this run to finish, then start a new review.')
   );
 }

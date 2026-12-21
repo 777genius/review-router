@@ -145625,7 +145625,8 @@ function renderReviewerSummaryMarkdown(input) {
     0,
     input.metrics.providersUsed - input.metrics.providersSuccess
   );
-  if (failed > 0)
+  const outcomeUnknown = incomplete && (input.providerFailure === "request_outcome_unknown" || input.providerFailure === "upstream_failure_unknown");
+  if (failed > 0 && !outcomeUnknown)
     lines.push("", copy.providerFailures(failed, input.metrics.providersUsed));
   if (input.dismissedFindings)
     lines.push(

@@ -437,7 +437,13 @@ export function renderReviewerSummaryMarkdown(
     0,
     input.metrics.providersUsed - input.metrics.providersSuccess
   );
-  if (failed > 0)
+  // An unknown request may still be running. The provider totals remain in
+  // Review details, but calling every missing result a failure overstates it.
+  const outcomeUnknown =
+    incomplete &&
+    (input.providerFailure === 'request_outcome_unknown' ||
+      input.providerFailure === 'upstream_failure_unknown');
+  if (failed > 0 && !outcomeUnknown)
     lines.push('', copy.providerFailures(failed, input.metrics.providersUsed));
   if (input.dismissedFindings)
     lines.push(

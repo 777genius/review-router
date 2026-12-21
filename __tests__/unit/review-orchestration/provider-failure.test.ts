@@ -20,7 +20,7 @@ describe('unknown request outcome diagnostics', () => {
       expect(notice).toBe('request_outcome_unknown');
       const message = providerFailureMessage(notice, true)!;
       expect(message).toContain('The request may have reached the provider.');
-      expect(message).toContain('Automatic retry was withheld');
+      expect(message).toContain('ReviewRouter did not retry automatically');
       expect(message).toContain('This review is incomplete');
       expect(message).not.toMatch(/502|503|quota|exhausted/);
     }

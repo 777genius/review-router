@@ -312,29 +312,25 @@ describe('production review projection coverage', () => {
         .publishing.summary.body;
       if (code === 'upstream_failure') {
         expect(summary).toContain(
-          'The review provider could not return a usable result.'
+          'The review provider did not return a usable result.'
         );
-        expect(summary).toContain(
-          'The outcome of the failed provider request is unknown.'
-        );
+        expect(summary).toContain('The request outcome is unknown.');
         expect(summary).toContain(
           'This review is incomplete and does not approve the changes.'
         );
       } else {
         expect(summary).toContain(
-          'The review request did not produce a confirmed result.'
+          'The review service could not confirm the result.'
         );
         expect(summary).not.toContain('upstream failure');
       }
       expect(summary).toContain(
-        'Automatic retry was withheld to avoid running the request twice.'
+        'ReviewRouter did not retry automatically to avoid duplicate work.'
       );
       expect(summary).toContain(
-        'The earlier provider request may still be running after this GitHub run finishes.'
+        'The earlier request may still be running after this GitHub run finishes.'
       );
-      expect(summary).toContain(
-        'Starting a new review may repeat that work.'
-      );
+      expect(summary).toContain('Starting a new review may repeat that work.');
       expect(summary).not.toContain(
         'Wait for this run to finish, then start a new review.'
       );
@@ -349,7 +345,7 @@ describe('production review projection coverage', () => {
       expect(
         JSON.parse(complete.projectionEnvelopeCanonicalJson).publishing.summary
           .body
-      ).not.toContain('The review provider could not return a usable result.');
+      ).not.toContain('The review provider did not return a usable result.');
     }
   );
 
@@ -1443,7 +1439,7 @@ describe('production review projection coverage', () => {
 
     expect(summary).toContain('**Why the review is incomplete:**');
     expect(summary).toContain(
-      'The review provider did not produce accepted evidence.'
+      'The review provider did not return a result we could use.'
     );
     expect(summary).not.toContain('retry attempts');
     expect(summary).not.toContain('attempt_budget_exhausted');
@@ -1531,50 +1527,59 @@ describe('production review projection coverage', () => {
       cause: 'review_phase_incomplete',
       explanation: 'A review phase could not be completed.',
     },
-  ])('explains $cause with complete path coverage', async ({ cause, explanation }) => {
-    const builder = projectionBuilder([assignment('required-slot', true)]);
-    const projection = await builder.build({
-      acceptedEvidence: [
-        acceptedEvidence(
-          'required-slot',
-          fullCoverageManifest('required-slot'),
-          ['context_inspection_incomplete', 'provider_warning', cause],
-          [{
-            category: 'correctness',
-            endLine: 1,
-            evidence: [],
-            message:
-              'When the query returns null, dereferencing result.id throws before the API returns its response.',
-            normalizedFailureModeHash: '9'.repeat(64),
-            path: 'src/a.ts',
-            placementConfidence: null,
-            severity: 'major',
-            startLine: 1,
-            suggestion: null,
-            title: 'Null result crashes API request',
-          }]
-        ),
-      ],
-      exhaustedWorkSlotIds: [],
-      reviewRevisionHash: authorizationFacts.reviewRevisionHash,
-    });
-    const envelope = JSON.parse(projection.projectionEnvelopeCanonicalJson);
-    expect(envelope.coverage).toMatchObject({
-      state: 'partial',
-      reviewedFiles: 1,
-      unreviewedFiles: 0,
-    });
-    expect(envelope.publishing.summary.body).toContain(explanation);
-    expect(projection.findingCount).toBe(1);
-    expect(envelope.publishing.summary.body).toContain(
-      'Null result crashes API request'
-    );
-    expect(envelope.publishing.summary.body).toContain('<!-- reviewrouter:review-status:incomplete -->');
-    expect(envelope.publishing.summary.body).not.toContain(cause);
-    expect(envelope.publishing.summary.allClear).toBe(false);
-    expect(envelope.publishing.check.conclusion).toBe(CheckConclusion.Neutral);
-    expect(envelope.publishing.inlineReviewChunks).toEqual([]);
-  });
+  ])(
+    'explains $cause with complete path coverage',
+    async ({ cause, explanation }) => {
+      const builder = projectionBuilder([assignment('required-slot', true)]);
+      const projection = await builder.build({
+        acceptedEvidence: [
+          acceptedEvidence(
+            'required-slot',
+            fullCoverageManifest('required-slot'),
+            ['context_inspection_incomplete', 'provider_warning', cause],
+            [
+              {
+                category: 'correctness',
+                endLine: 1,
+                evidence: [],
+                message:
+                  'When the query returns null, dereferencing result.id throws before the API returns its response.',
+                normalizedFailureModeHash: '9'.repeat(64),
+                path: 'src/a.ts',
+                placementConfidence: null,
+                severity: 'major',
+                startLine: 1,
+                suggestion: null,
+                title: 'Null result crashes API request',
+              },
+            ]
+          ),
+        ],
+        exhaustedWorkSlotIds: [],
+        reviewRevisionHash: authorizationFacts.reviewRevisionHash,
+      });
+      const envelope = JSON.parse(projection.projectionEnvelopeCanonicalJson);
+      expect(envelope.coverage).toMatchObject({
+        state: 'partial',
+        reviewedFiles: 1,
+        unreviewedFiles: 0,
+      });
+      expect(envelope.publishing.summary.body).toContain(explanation);
+      expect(projection.findingCount).toBe(1);
+      expect(envelope.publishing.summary.body).toContain(
+        'Null result crashes API request'
+      );
+      expect(envelope.publishing.summary.body).toContain(
+        '<!-- reviewrouter:review-status:incomplete -->'
+      );
+      expect(envelope.publishing.summary.body).not.toContain(cause);
+      expect(envelope.publishing.summary.allClear).toBe(false);
+      expect(envelope.publishing.check.conclusion).toBe(
+        CheckConclusion.Neutral
+      );
+      expect(envelope.publishing.inlineReviewChunks).toEqual([]);
+    }
+  );
 
   it('explains an unverified native span while keeping full-path evidence partial', async () => {
     const builder = projectionBuilder([assignment('required-slot', true)]);
@@ -1747,8 +1752,12 @@ describe('production review projection coverage', () => {
       limitations: [],
     });
     expect(envelope.publishing.summary.body).toContain('## No findings');
-    expect(envelope.publishing.summary.body).not.toContain('Why the review is incomplete');
-    expect(envelope.publishing.summary.body).not.toContain('review_phase_incomplete');
+    expect(envelope.publishing.summary.body).not.toContain(
+      'Why the review is incomplete'
+    );
+    expect(envelope.publishing.summary.body).not.toContain(
+      'review_phase_incomplete'
+    );
   });
 
   it('publishes only neutral coverage output when an assigned path lacks full patch proof', async () => {

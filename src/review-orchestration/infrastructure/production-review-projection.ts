@@ -342,8 +342,8 @@ class ProductionReviewProjectionCommandFactory implements ReviewProjectionComman
                 path,
                 status: 'unreviewed',
                 reason: exhaustedWorkSlots.has(assignment.workSlotId)
-                  ? 'required work slot exhausted before producing accepted evidence'
-                  : 'required work slot produced no accepted evidence',
+                  ? 'the review did not finish for this file'
+                  : 'no review result was available for this file',
               },
               true
             );

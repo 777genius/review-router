@@ -396,14 +396,12 @@ test.each(['upstream_failure', 'relay_unknown', 'provider_quota_exhausted'])(
         confirmedProviderFailure(transport.lastFailure)
       );
       if (code === 'upstream_failure') {
-        expect(message).toContain(
-          'The outcome of the failed provider request is unknown.'
-        );
+        expect(message).toContain('The request outcome is unknown.');
         expect(message).toContain(
           'An incomplete review does not approve the changes.'
         );
         expect(message).toContain(
-          'The earlier provider request may still be running after this GitHub run finishes.'
+          'The earlier request may still be running after this GitHub run finishes.'
         );
         expect(message).toContain(
           'Starting a new review may repeat that work.'
@@ -413,7 +411,7 @@ test.each(['upstream_failure', 'relay_unknown', 'provider_quota_exhausted'])(
         );
       } else {
         expect(message).toContain('The request may have reached the provider.');
-        expect(message).toContain('Automatic retry was withheld');
+        expect(message).toContain('ReviewRouter did not retry automatically');
         expect(message).not.toContain('upstream failure');
       }
     } finally {

@@ -236,6 +236,63 @@ describe('reviewer summary markdown', () => {
     expect(markdown).not.toContain('attempt_budget_exhausted');
   });
 
+  it.each(['request_outcome_unknown', 'upstream_failure_unknown'] as const)(
+    'does not report an unconfirmed provider request as a confirmed failure: %s',
+    (providerFailure) => {
+      const markdown = renderReviewerSummaryMarkdown({
+        language: 'English',
+        metrics: { ...metrics, providersUsed: 2, providersSuccess: 0 },
+        findings: [],
+        incomplete: true,
+        providerFailure,
+      });
+      expect(markdown).not.toContain('2 of 2 review providers failed');
+      expect(markdown).toContain('ReviewRouter did not retry automatically');
+      expect(markdown).toContain('The earlier request may still be running');
+      expect(markdown).toContain('does not approve the changes');
+      expect(markdown).toContain('| Providers | 0/2 |');
+    }
+  );
+
+  it('still reports the provider failure count for a confirmed failure', () => {
+    const markdown = renderReviewerSummaryMarkdown({
+      language: 'English',
+      metrics: { ...metrics, providersUsed: 1, providersSuccess: 0 },
+      findings: [],
+      incomplete: true,
+      providerFailure: 'upstream_failure',
+    });
+    expect(markdown).toContain('1 of 1 review providers failed');
+  });
+
+  it.each(['en', 'ru', 'uk', 'es', 'pt', 'fr', 'de', 'it', 'zh', 'ja', 'ko'])(
+    'does not label an unknown request as a provider failure in %s',
+    (language) => {
+      const markdown = renderReviewerSummaryMarkdown({
+        language,
+        metrics: { ...metrics, providersUsed: 1, providersSuccess: 0 },
+        findings: [],
+        incomplete: true,
+        providerFailure: 'request_outcome_unknown',
+      });
+      expect(markdown).not.toContain(
+        reviewerSummaryCopy(language).providerFailures(1, 1)
+      );
+      expect(markdown).toContain('The request may have reached the provider.');
+    }
+  );
+
+  it('keeps the count when an unknown notice is not rendered on a complete review', () => {
+    const markdown = renderReviewerSummaryMarkdown({
+      language: 'English',
+      metrics: { ...metrics, providersUsed: 2, providersSuccess: 1 },
+      findings: [],
+      incomplete: false,
+      providerFailure: 'request_outcome_unknown',
+    });
+    expect(markdown).toContain('1 of 2 review providers failed');
+  });
+
   it('keeps the attempt-budget explanation cause-neutral without claiming retries in every locale', () => {
     for (const language of [
       'en',

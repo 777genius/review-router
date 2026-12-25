@@ -3,6 +3,7 @@ import { isAbsolute } from 'node:path';
 import { promisify } from 'node:util';
 import { loadPullRequestFilesFromGit } from '../../github/local-git-diff';
 import { PullRequestLoadStatus, type PRContext } from '../../types';
+import { extractFilePatches } from '../../utils/diff';
 
 const exec = promisify(execFile);
 const MAX_DIFF_BYTES = 8 * 1024 * 1024;
@@ -91,6 +92,9 @@ export async function loadGitLabReviewInput(
       Buffer.byteLength(result.stdout, 'utf8') > MAX_DIFF_BYTES
     )
       throw new Error();
+    // Local git metadata has no per-file patch. Findings are anchored to lines
+    // through it, so without it every GitLab finding would lose its line.
+    const patches = extractFilePatches(result.stdout, files);
     return {
       number: input.number,
       title: input.title,
@@ -98,7 +102,10 @@ export async function loadGitLabReviewInput(
       author: input.author,
       draft: input.draft,
       labels: [...input.labels],
-      files,
+      files: files.map((file) => {
+        const patch = patches.get(file.filename);
+        return patch === undefined ? file : { ...file, patch };
+      }),
       diff: result.stdout,
       additions: files.reduce((sum, file) => sum + file.additions, 0),
       deletions: files.reduce((sum, file) => sum + file.deletions, 0),

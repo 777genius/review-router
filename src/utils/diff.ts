@@ -384,6 +384,47 @@ export function filterDiffByFiles(
   return chunks.join('\n').trimEnd();
 }
 
+/**
+ * Per-file hunks in the shape GitHub returns as `patch`: everything from the
+ * first hunk header, without the `diff --git` preamble. Files without text
+ * hunks (binary, pure rename, mode change) have no entry.
+ */
+export function extractFilePatches(
+  aggregateDiff: string,
+  files: ReadonlyArray<{ filename: string; previousFilename?: string }>
+): ReadonlyMap<string, string> {
+  const knownPaths = new Set(
+    files.flatMap((file) => [
+      file.filename,
+      ...(file.previousFilename ? [file.previousFilename] : []),
+    ])
+  );
+  const filenames = new Set(files.map((file) => file.filename));
+  const hunks = new Map<string, string[]>();
+  let current: string[] | undefined;
+  let inHunk = false;
+  for (const line of aggregateDiff.replace(/\n$/, '').split('\n')) {
+    if (line.startsWith('diff --git ')) {
+      const paths = parseGitDiffHeader(line.replace(/\r$/, ''), knownPaths);
+      current = undefined;
+      inHunk = false;
+      if (paths && filenames.has(paths[1])) {
+        current = [];
+        hunks.set(paths[1], current);
+      }
+      continue;
+    }
+    if (!current) continue;
+    if (line.startsWith('@@ ')) inHunk = true;
+    if (inHunk) current.push(line);
+  }
+  return new Map(
+    [...hunks]
+      .filter(([, lines]) => lines.length > 0)
+      .map(([filename, lines]) => [filename, lines.join('\n')])
+  );
+}
+
 export interface RecoveredFileDiffResult {
   readonly diff: string;
   readonly unavailableFiles: readonly string[];
@@ -696,8 +737,15 @@ function unquoteGitPath(path: string): string | null {
   const bytes: Buffer[] = [];
   let start = 0;
   const escaped: Record<string, number> = {
-    a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13,
-    '"': 34, '\\': 92,
+    a: 7,
+    b: 8,
+    t: 9,
+    n: 10,
+    v: 11,
+    f: 12,
+    r: 13,
+    '"': 34,
+    '\\': 92,
   };
   for (let index = 0; index < body.length; index++) {
     if (body[index] !== '\\') continue;

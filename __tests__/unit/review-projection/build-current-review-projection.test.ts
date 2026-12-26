@@ -1255,7 +1255,8 @@ describe('repeated review of open threads', () => {
       envelope.occurrences.map(({ lineageId, state }) => [lineageId, state])
     ).toEqual([
       [lineage('1'), FindingOccurrenceState.Reconfirmed],
-      [lineage('2'), FindingOccurrenceState.Uncertain],
+      // The finding mentions this one too, so it stays open as it was.
+      [lineage('2'), FindingOccurrenceState.CarriedUnverified],
     ]);
     expect(envelope.publishing.inlineReviewChunks).toEqual([]);
   });

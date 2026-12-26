@@ -375,7 +375,7 @@ describe('production review projection coverage', () => {
         'ReviewRouter did not retry automatically to avoid duplicate work.'
       );
       expect(summary).toContain(
-        'The earlier request may still be running after this GitHub run finishes.'
+        'The earlier request may still be running after this run finishes.'
       );
       expect(summary).toContain('Starting a new review may repeat that work.');
       expect(summary).not.toContain(

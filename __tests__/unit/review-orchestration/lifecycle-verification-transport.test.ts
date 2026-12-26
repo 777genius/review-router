@@ -401,7 +401,7 @@ test.each(['upstream_failure', 'relay_unknown', 'provider_quota_exhausted'])(
           'An incomplete review does not approve the changes.'
         );
         expect(message).toContain(
-          'The earlier request may still be running after this GitHub run finishes.'
+          'The earlier request may still be running after this run finishes.'
         );
         expect(message).toContain(
           'Starting a new review may repeat that work.'

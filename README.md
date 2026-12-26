@@ -34,6 +34,11 @@ See [docs/install.md](./docs/install.md) for organization-level secrets, selecte
 
 By default, the generated workflow uses `777genius/review-router@main`, so new installs always run the latest ReviewRouter code. Choose `REVIEW_ROUTER_ACTION_REF_MODE=stable` for the moving major tag `v1`, or `REVIEW_ROUTER_ACTION_REF_MODE=release` for an exact pinned tag.
 
+## GitLab
+
+GitLab.com and self-managed GitLab are connected through the hosted service at [reviewrouter.org](https://reviewrouter.org), not with the installer above. Reviews run in GitLab CI/CD and are published as merge request discussions.
+A self-managed instance must be publicly reachable over HTTPS. Connect it with an OAuth application of that instance (GitLab 19.0 or newer) or with an access token.
+
 ## Status
 
 This is an actively stabilized fork of `keithah/multi-provider-code-review`.
@@ -93,7 +98,7 @@ GitHub-hosted runners are ephemeral. Codex can refresh `auth.json`, but the refr
 
 ## Non-Goals For v1
 
-- No hosted SaaS backend.
+- The Action does not need a hosted backend: it runs in your own GitHub Actions. The hosted service at [reviewrouter.org](https://reviewrouter.org) is optional.
 - No shared global branded GitHub App.
 - No automatic mutation of repository files.
 - No automatic CI unblock from free-form human text by default.

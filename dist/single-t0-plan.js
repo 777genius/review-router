@@ -213227,6 +213227,7 @@ var LegacyReviewProjectionPolicyAdapter = class {
           {
             sourceFindingId: finding.sourceFindingId,
             targetId: target.targetId,
+            sameSeverity: Number(finding.severity === target.severity),
             similarity: currentFindingTargetSimilarity(
               legacyFinding,
               legacyTarget
@@ -213235,7 +213236,11 @@ var LegacyReviewProjectionPolicyAdapter = class {
         ] : [];
       });
     }).sort(
-      (left, right) => right.similarity - left.similarity || left.targetId.localeCompare(right.targetId) || left.sourceFindingId.localeCompare(right.sourceFindingId)
+      (left, right) => (
+        // One finding may mention two known problems; its severity tells
+        // which one it is mainly about.
+        right.sameSeverity - left.sameSeverity || right.similarity - left.similarity || left.targetId.localeCompare(right.targetId) || left.sourceFindingId.localeCompare(right.sourceFindingId)
+      )
     );
     const findings = /* @__PURE__ */ new Set();
     const targets = /* @__PURE__ */ new Set();

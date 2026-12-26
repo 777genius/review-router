@@ -239,6 +239,7 @@ export class LegacyReviewProjectionPolicyAdapter
                 {
                   sourceFindingId: finding.sourceFindingId,
                   targetId: target.targetId,
+                  sameSeverity: Number(finding.severity === target.severity),
                   similarity: currentFindingTargetSimilarity(
                     legacyFinding,
                     legacyTarget
@@ -250,6 +251,9 @@ export class LegacyReviewProjectionPolicyAdapter
       })
       .sort(
         (left, right) =>
+          // One finding may mention two known problems; its severity tells
+          // which one it is mainly about.
+          right.sameSeverity - left.sameSeverity ||
           right.similarity - left.similarity ||
           left.targetId.localeCompare(right.targetId) ||
           left.sourceFindingId.localeCompare(right.sourceFindingId)

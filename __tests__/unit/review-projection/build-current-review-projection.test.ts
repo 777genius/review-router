@@ -1192,23 +1192,25 @@ describe('repeated review of open threads', () => {
     });
   };
   // Wording taken from two consecutive reviews of the same merge request.
-  const loop = {
+  const wrongItem = {
     title:
-      'Loop uses i <= orders.length, causing out-of-bounds access on the last iteration.',
+      'Function named first returns items[1] (the second element) instead of items[0] (the first element). This is an off-by-one error that contradicts the function name and expected behavior.',
     message:
-      'Loop uses `i <= orders.length`, causing out-of-bounds access on the last iteration. `orders[orders.length]` is undefined.',
+      'Function named `first` returns `items[1]` (the second element) instead of `items[0]` (the first element). This is an off-by-one error that contradicts the function name and expected behavior.',
   };
   const guard = {
-    title: 'No null/undefined check on orders, and no empty-array guard.',
+    severity: FindingSeverity.Minor,
+    title:
+      'No null/undefined check on the items parameter. Calling first(null) or first(undefined) will throw a TypeError.',
     message:
-      'No null/undefined check on `orders`, and no empty-array guard. If `orders` is empty, this returns NaN.',
+      'No null/undefined check on the `items` parameter. Calling `first(null)` or `first(undefined)` will throw a TypeError.',
   };
   const threads = [
     target({
-      targetId: 'target-loop',
-      threadId: 'thread-loop',
+      targetId: 'target-item',
+      threadId: 'thread-item',
       trustedMarker: lineage('1'),
-      ...loop,
+      ...wrongItem,
     }),
     target({
       targetId: 'target-guard',
@@ -1221,18 +1223,20 @@ describe('repeated review of open threads', () => {
     currentFindings: [
       finding({
         normalizedFailureModeHash: 'reworded-failure',
+        category: 'bug',
+        providerIds: ['ocr'],
         title:
-          'Loop uses i <= orders.length, causing an off-by-one access to orders[orders.length].',
+          'Function named first returns items[1], which is the second element, not the first. Should be items[0]. Also no null/empty guard on items - calling with undefined or empty array will throw or return undefined silently.',
         message:
-          'Loop uses `i <= orders.length`, causing an off-by-one access to `orders[orders.length]` (undefined) on the last iteration.',
+          'Function named `first` returns `items[1]`, which is the second element, not the first. Should be `items[0]`. Also no null/empty guard on `items` - calling with undefined or empty array will throw or return undefined silently.',
       }),
     ],
     priorLineageHints: [
       hint({
         lineageId: lineage('1'),
         trustedMarker: lineage('1'),
-        normalizedFailureModeHash: 'loop-failure',
-        ...loop,
+        normalizedFailureModeHash: 'item-failure',
+        ...wrongItem,
       }),
       hint({
         lineageId: lineage('2'),

@@ -125,9 +125,11 @@ describe('GitLab review lifecycle inventory', () => {
     const inventory = createGitLabReviewLifecycleInventory({
       apiUrl: 'https://reviewrouter.example',
       authorization: () => auth as never,
-      fetchImpl: jest.fn().mockResolvedValue(
-        Response.json(response([{ ...thread, resolvable: false }]))
-      ),
+      fetchImpl: jest
+        .fn()
+        .mockResolvedValue(
+          Response.json(response([{ ...thread, resolvable: false }]))
+        ),
     });
     const result = await inventory.loadForPrompt(5, head);
     expect(result.inventory.targets[0]).toMatchObject({
@@ -136,27 +138,30 @@ describe('GitLab review lifecycle inventory', () => {
     });
     expect(result.promptTargets[0]?.hasHumanReply).toBe(false);
   });
-  it('does not trust stale inline positions from an earlier MR head', async () => {
+  it('still verifies a discussion whose line changed after an earlier MR head', async () => {
     const inventory = createGitLabReviewLifecycleInventory({
       apiUrl: 'https://reviewrouter.example',
       authorization: () => auth as never,
-      fetchImpl: jest
-        .fn()
-        .mockResolvedValue(
-          Response.json(
-            response([
-              {
-                ...thread,
-                position: { ...thread.position, headSha: '9'.repeat(40) },
-              },
-            ])
-          )
-        ),
+      fetchImpl: jest.fn().mockResolvedValue(
+        Response.json(
+          response([
+            {
+              ...thread,
+              position: { ...thread.position, headSha: '9'.repeat(40) },
+            },
+          ])
+        )
+      ),
     });
     const result = await inventory.loadForPrompt(5, head);
     expect(result.inventory.targets[0]?.disposition).toBe('active');
-    expect(result.revalidationTargets[0]?.trusted).toBe(false);
-    expect(result.promptTargets[0]?.viewerCanResolve).toBe(false);
+    expect(result.revalidationTargets[0]).toMatchObject({
+      trusted: true,
+      currentPath: 'src/new.ts',
+      currentLine: null,
+      originalLine: 7,
+    });
+    expect(result.promptTargets[0]?.viewerCanResolve).toBe(true);
   });
   it('requires the exact prior publication receipt before confirming a resolved discussion', async () => {
     const inventory = createGitLabReviewLifecycleInventory({

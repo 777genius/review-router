@@ -28,6 +28,7 @@ import {
   OccurrenceProvenanceFact,
   PriorLineageHint,
   ProjectionCoverageState,
+  RecurrenceLink,
   ReviewCoverageFact,
   ReviewProjectionEnvelopeV1,
   ReviewProjectionEnvelopeVersion,
@@ -38,6 +39,7 @@ import {
   RevisionFile,
   SelectedCurrentFinding,
 } from '../domain/review-projection';
+import { isAnchoredOpenThread } from '../domain/current-review-projector';
 import { deriveReviewPresentation } from '../domain/review-presentation';
 import type { ReviewComparisonBaseline } from '../domain/comparison-baseline';
 import {
@@ -184,7 +186,13 @@ export class BuildCurrentReviewProjection {
       }));
     validateLifecycleDecisions(inventory, lifecycleDecisions);
 
+    const recurrenceLinks =
+      this.dependencies.lifecyclePolicy.linkRecurrences?.({
+        findings: selectedFindings,
+        inventory,
+      }) ?? [];
     let occurrences = this.currentReviewProjector.projectOccurrences({
+      recurrenceLinks,
       scope: command.scope,
       selectedFindings,
       priorLineageHints: command.priorLineageHints,
@@ -289,7 +297,11 @@ export class BuildCurrentReviewProjection {
         revisionFiles: command.revisionFiles,
         limits: this.limits,
       });
-    occurrences = applyPlacementDecisions(occurrences, presentation.placements);
+    occurrences = keepOpenThreadsInPlace(
+      applyPlacementDecisions(occurrences, presentation.placements),
+      inventory,
+      recurrenceLinks
+    );
 
     const coverageOnly = coverage.state === ProjectionCoverageState.Partial;
     const allClear =
@@ -636,6 +648,37 @@ function applyPlacementDecisions(
           'placement unavailable'
         ),
     }))
+  );
+}
+
+/** A finding whose thread is still open on the diff must not open a second one. */
+function keepOpenThreadsInPlace(
+  occurrences: readonly FindingOccurrence[],
+  inventory: CurrentLifecycleInventory,
+  recurrenceLinks: readonly RecurrenceLink[]
+): FindingOccurrence[] {
+  const openLineages = new Set(
+    inventory.targets
+      .filter(isAnchoredOpenThread)
+      .map((target) => target.trustedMarker)
+  );
+  const linkedFindings = new Set(
+    recurrenceLinks.map((link) => link.sourceFindingId)
+  );
+  return occurrences.map((occurrence) =>
+    occurrence.placement.kind === FindingPlacementKind.Inline &&
+    (openLineages.has(occurrence.lineageId) ||
+      occurrence.sourceFindingIds.some((id) => linkedFindings.has(id)))
+      ? {
+          ...occurrence,
+          placement: {
+            lineageId: occurrence.lineageId,
+            kind: FindingPlacementKind.Summary,
+            path: occurrence.placement.path,
+            reason: 'finding already has an open review thread',
+          },
+        }
+      : occurrence
   );
 }
 

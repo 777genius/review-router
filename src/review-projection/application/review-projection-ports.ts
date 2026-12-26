@@ -18,6 +18,7 @@ import {
   LifecycleVerificationFact,
   MergeGateConclusion,
   PriorLineageHint,
+  RecurrenceLink,
   ReviewCoverageFact,
   ReviewProjectionPresentationContext,
   ReviewProjectionScope,
@@ -68,6 +69,10 @@ export interface ReviewLifecyclePolicyPort {
     readonly findings: readonly CurrentFindingCandidate[];
     readonly inventory: CurrentLifecycleInventory;
   }): readonly string[];
+  linkRecurrences?(query: {
+    readonly findings: readonly SelectedCurrentFinding[];
+    readonly inventory: CurrentLifecycleInventory;
+  }): readonly RecurrenceLink[];
   projectLifecycle(
     query: ProjectLifecycleQuery
   ): Promise<readonly LifecycleProjectionDecision[]>;

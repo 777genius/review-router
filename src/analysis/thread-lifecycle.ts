@@ -18,6 +18,7 @@ import {
 import {
   findingFingerprintFromFinding,
   InlineCommentReference,
+  inlineFindingSimilarity,
   isLikelySameInlineFinding,
 } from '../github/comment-fingerprint';
 
@@ -513,6 +514,25 @@ export function currentFindingMatchesTarget(
   finding: Finding,
   target: LifecycleTarget
 ): boolean {
+  const { targetReference, findingReference } = inlineReferences(
+    finding,
+    target
+  );
+  return isLikelySameInlineFinding(targetReference, findingReference);
+}
+
+export function currentFindingTargetSimilarity(
+  finding: Finding,
+  target: LifecycleTarget
+): number {
+  const { targetReference, findingReference } = inlineReferences(
+    finding,
+    target
+  );
+  return inlineFindingSimilarity(targetReference, findingReference);
+}
+
+function inlineReferences(finding: Finding, target: LifecycleTarget) {
   const targetPath = target.currentPath || target.originalPath;
   const targetLine = target.currentLine ?? target.originalLine ?? null;
   const targetReference: InlineCommentReference = {
@@ -525,7 +545,7 @@ export function currentFindingMatchesTarget(
     line: finding.line,
     body: `**${finding.severity} - ${finding.title}**\n\n${finding.message}`,
   };
-  return isLikelySameInlineFinding(targetReference, findingReference);
+  return { targetReference, findingReference };
 }
 
 function lifecycleTargetBody(target: LifecycleTarget): string {

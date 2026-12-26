@@ -143833,6 +143833,15 @@ function extractInlineSeverity(body2) {
 function extractInlineTitle(body2) {
   return stripSeverityPrefix(extractTitle(stripInlineFingerprintMarkers(body2)));
 }
+function inlineFindingSimilarity(existing, candidate) {
+  const [left, right] = [existing.body, candidate.body].map(
+    stripInlineFingerprintMarkers
+  );
+  return diceSimilarity(
+    tokenize2(extractTitle(left)),
+    tokenize2(extractTitle(right))
+  ) + diceSimilarity(tokenize2(semanticText(left)), tokenize2(semanticText(right)));
+}
 function isLikelySameInlineFinding(existing, candidate) {
   const existingPath = (existing.path || "").toLowerCase();
   const candidatePath = (candidate.path || "").toLowerCase();
@@ -144335,6 +144344,20 @@ function hasConcreteEvidence(evidence) {
   );
 }
 function currentFindingMatchesTarget(finding, target) {
+  const { targetReference, findingReference } = inlineReferences(
+    finding,
+    target
+  );
+  return isLikelySameInlineFinding(targetReference, findingReference);
+}
+function currentFindingTargetSimilarity(finding, target) {
+  const { targetReference, findingReference } = inlineReferences(
+    finding,
+    target
+  );
+  return inlineFindingSimilarity(targetReference, findingReference);
+}
+function inlineReferences(finding, target) {
   const targetPath = target.currentPath || target.originalPath;
   const targetLine = target.currentLine ?? target.originalLine ?? null;
   const targetReference = {
@@ -144349,7 +144372,7 @@ function currentFindingMatchesTarget(finding, target) {
 
 ${finding.message}`
   };
-  return isLikelySameInlineFinding(targetReference, findingReference);
+  return { targetReference, findingReference };
 }
 function lifecycleTargetBody(target) {
   const severity = target.severity === "critical" || target.severity === "major" || target.severity === "minor" ? target.severity : "minor";
@@ -144441,12 +144464,23 @@ function toCanonicalValue(value) {
 }
 
 // src/review-projection/domain/current-review-projector.ts
+function isAnchoredOpenThread(target) {
+  return target.disposition !== "command_suppressed" /* CommandSuppressed */ && target.currentPath !== void 0 && target.currentLine !== void 0;
+}
 var CurrentReviewProjector = class {
   projectOccurrences(input) {
     const occurrences = [];
     const matchedLineages = /* @__PURE__ */ new Set();
+    const exactHints = new Map(
+      input.selectedFindings.map((finding) => [
+        finding.sourceFindingId,
+        this.matchPriorLineage(finding, input.priorLineageHints)
+      ])
+    );
+    for (const hint of exactHints.values())
+      if (hint) matchedLineages.add(hint.lineageId);
     for (const finding of input.selectedFindings) {
-      const hint = this.matchPriorLineage(finding, input.priorLineageHints);
+      const hint = exactHints.get(finding.sourceFindingId) ?? this.linkedPriorLineage(finding, matchedLineages, input);
       const lineageId = hint?.lineageId ?? this.createLineageId(input.scope, finding);
       if (hint) matchedLineages.add(hint.lineageId);
       const target = this.findTargetForLineage(
@@ -144544,6 +144578,16 @@ var CurrentReviewProjector = class {
       return "carried_unverified" /* CarriedUnverified */;
     }
     return "uncertain" /* Uncertain */;
+  }
+  linkedPriorLineage(finding, matchedLineages, input) {
+    const link = input.recurrenceLinks?.find(
+      (item) => item.sourceFindingId === finding.sourceFindingId
+    );
+    const target = link && input.inventory.targets.find((item) => item.targetId === link.targetId);
+    if (!target || matchedLineages.has(target.trustedMarker)) return void 0;
+    return input.priorLineageHints.find(
+      (hint) => hint.active && hint.lineageId === target.trustedMarker
+    );
   }
   matchPriorLineage(finding, hints) {
     const byMarker = finding.trustedMarker ? hints.filter(
@@ -241502,7 +241546,12 @@ var BuildCurrentReviewProjection = class {
         reasonCodes: fact.reasonCodes
       }));
     validateLifecycleDecisions(inventory, lifecycleDecisions);
+    const recurrenceLinks = this.dependencies.lifecyclePolicy.linkRecurrences?.({
+      findings: selectedFindings,
+      inventory
+    }) ?? [];
     let occurrences = this.currentReviewProjector.projectOccurrences({
+      recurrenceLinks,
       scope: command.scope,
       selectedFindings,
       priorLineageHints: command.priorLineageHints,
@@ -241580,7 +241629,11 @@ var BuildCurrentReviewProjection = class {
       revisionFiles: command.revisionFiles,
       limits: this.limits
     });
-    occurrences = applyPlacementDecisions(occurrences, presentation.placements);
+    occurrences = keepOpenThreadsInPlace(
+      applyPlacementDecisions(occurrences, presentation.placements),
+      inventory,
+      recurrenceLinks
+    );
     const coverageOnly = coverage.state === "partial" /* Partial */;
     const allClear = !coverageOnly && reviewPresentation.state === "complete" && canClaimAllClear(coverage, inventory, occurrences, gate, lifecycleFacts);
     const inlineChunks = coverageOnly ? [] : buildInlineChunks(occurrences, this.limits);
@@ -241864,6 +241917,25 @@ function applyPlacementDecisions(occurrences, decisions) {
         "placement unavailable"
       )
     }))
+  );
+}
+function keepOpenThreadsInPlace(occurrences, inventory, recurrenceLinks) {
+  const openLineages = new Set(
+    inventory.targets.filter(isAnchoredOpenThread).map((target) => target.trustedMarker)
+  );
+  const linkedFindings = new Set(
+    recurrenceLinks.map((link) => link.sourceFindingId)
+  );
+  return occurrences.map(
+    (occurrence) => occurrence.placement.kind === "inline" /* Inline */ && (openLineages.has(occurrence.lineageId) || occurrence.sourceFindingIds.some((id) => linkedFindings.has(id))) ? {
+      ...occurrence,
+      placement: {
+        lineageId: occurrence.lineageId,
+        kind: "summary" /* Summary */,
+        path: occurrence.placement.path,
+        reason: "finding already has an open review thread"
+      }
+    } : occurrence
   );
 }
 function buildInlineChunks(occurrences, limits) {
@@ -242302,6 +242374,38 @@ var LegacyReviewProjectionPolicyAdapter = class {
         )
       )
     ).map((target) => target.targetId);
+  }
+  /**
+   * Same matching and liveness rule as the direct GitHub comment dedupe: only a
+   * thread still anchored in the current diff stands in for a repeated finding.
+   */
+  linkRecurrences(query) {
+    const pairs2 = query.inventory.targets.filter(isAnchoredOpenThread).flatMap((target) => {
+      const legacyTarget = toLegacyLifecycleTarget(target);
+      return query.findings.flatMap((finding) => {
+        const legacyFinding = toLegacyFinding(finding);
+        return currentFindingMatchesTarget(legacyFinding, legacyTarget) ? [
+          {
+            sourceFindingId: finding.sourceFindingId,
+            targetId: target.targetId,
+            similarity: currentFindingTargetSimilarity(
+              legacyFinding,
+              legacyTarget
+            )
+          }
+        ] : [];
+      });
+    }).sort(
+      (left, right) => right.similarity - left.similarity || left.targetId.localeCompare(right.targetId) || left.sourceFindingId.localeCompare(right.sourceFindingId)
+    );
+    const findings = /* @__PURE__ */ new Set();
+    const targets = /* @__PURE__ */ new Set();
+    return pairs2.flatMap(({ sourceFindingId, targetId }) => {
+      if (findings.has(sourceFindingId) || targets.has(targetId)) return [];
+      findings.add(sourceFindingId);
+      targets.add(targetId);
+      return [{ sourceFindingId, targetId }];
+    });
   }
   async projectLifecycle(query) {
     const targets = query.inventory.targets.filter(

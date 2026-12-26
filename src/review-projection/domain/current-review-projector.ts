@@ -8,6 +8,7 @@ import {
   LifecycleResolutionMarkerTrust,
   LifecycleTargetDisposition,
   PriorLineageHint,
+  RecurrenceLink,
   ReviewProjectionScope,
   SelectedCurrentFinding,
 } from './review-projection';
@@ -19,6 +20,18 @@ export interface ProjectCurrentOccurrencesInput {
   readonly priorLineageHints: readonly PriorLineageHint[];
   readonly inventory: CurrentLifecycleInventory;
   readonly lifecycleDecisions: readonly LifecycleProjectionDecision[];
+  readonly recurrenceLinks?: readonly RecurrenceLink[];
+}
+
+/** An open thread that readers still see on a line of the current diff. */
+export function isAnchoredOpenThread(
+  target: CurrentLifecycleInventory['targets'][number]
+): boolean {
+  return (
+    target.disposition !== LifecycleTargetDisposition.CommandSuppressed &&
+    target.currentPath !== undefined &&
+    target.currentLine !== undefined
+  );
 }
 
 /** Domain service and sole owner of lineage assignment and occurrence state. */
@@ -29,8 +42,21 @@ export class CurrentReviewProjector {
     const occurrences: FindingOccurrence[] = [];
     const matchedLineages = new Set<string>();
 
+    const exactHints = new Map(
+      input.selectedFindings.map((finding) => [
+        finding.sourceFindingId,
+        this.matchPriorLineage(finding, input.priorLineageHints),
+      ])
+    );
+    for (const hint of exactHints.values())
+      if (hint) matchedLineages.add(hint.lineageId);
+
     for (const finding of input.selectedFindings) {
-      const hint = this.matchPriorLineage(finding, input.priorLineageHints);
+      // A reworded finding has a new failure-mode hash. The open thread it
+      // repeats still identifies its lineage, unless an exact match owns it.
+      const hint =
+        exactHints.get(finding.sourceFindingId) ??
+        this.linkedPriorLineage(finding, matchedLineages, input);
       const lineageId =
         hint?.lineageId ?? this.createLineageId(input.scope, finding);
       if (hint) matchedLineages.add(hint.lineageId);
@@ -167,6 +193,23 @@ export class CurrentReviewProjector {
       return FindingOccurrenceState.CarriedUnverified;
     }
     return FindingOccurrenceState.Uncertain;
+  }
+
+  private linkedPriorLineage(
+    finding: SelectedCurrentFinding,
+    matchedLineages: ReadonlySet<string>,
+    input: ProjectCurrentOccurrencesInput
+  ): PriorLineageHint | undefined {
+    const link = input.recurrenceLinks?.find(
+      (item) => item.sourceFindingId === finding.sourceFindingId
+    );
+    const target =
+      link &&
+      input.inventory.targets.find((item) => item.targetId === link.targetId);
+    if (!target || matchedLineages.has(target.trustedMarker)) return undefined;
+    return input.priorLineageHints.find(
+      (hint) => hint.active && hint.lineageId === target.trustedMarker
+    );
   }
 
   private matchPriorLineage(

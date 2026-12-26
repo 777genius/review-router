@@ -5,6 +5,7 @@ import { SynthesisEngine } from '../../../analysis/synthesis';
 import {
   ThreadLifecycleAggregator,
   currentFindingMatchesTarget,
+  currentFindingTargetSimilarity,
 } from '../../../analysis/thread-lifecycle';
 import { getBlockingFindingBreakdown } from '../../../output/severity-gate';
 import {
@@ -36,10 +37,12 @@ import {
   LifecycleTargetDisposition,
   MergeGateConclusion,
   ProjectionCoverageState,
+  RecurrenceLink,
   RevisionFile,
   RevisionFileStatus,
   SelectedCurrentFinding,
 } from '../../domain/review-projection';
+import { isAnchoredOpenThread } from '../../domain/current-review-projector';
 import {
   findingLocationLabel,
   isReviewerSummaryIncomplete,
@@ -215,6 +218,50 @@ export class LegacyReviewProjectionPolicyAdapter
         )
       )
       .map((target) => target.targetId);
+  }
+
+  /**
+   * Same matching and liveness rule as the direct GitHub comment dedupe: only a
+   * thread still anchored in the current diff stands in for a repeated finding.
+   */
+  linkRecurrences(query: {
+    readonly findings: readonly SelectedCurrentFinding[];
+    readonly inventory: ProjectLifecycleQuery['inventory'];
+  }): readonly RecurrenceLink[] {
+    const pairs = query.inventory.targets
+      .filter(isAnchoredOpenThread)
+      .flatMap((target) => {
+        const legacyTarget = toLegacyLifecycleTarget(target);
+        return query.findings.flatMap((finding) => {
+          const legacyFinding = toLegacyFinding(finding);
+          return currentFindingMatchesTarget(legacyFinding, legacyTarget)
+            ? [
+                {
+                  sourceFindingId: finding.sourceFindingId,
+                  targetId: target.targetId,
+                  similarity: currentFindingTargetSimilarity(
+                    legacyFinding,
+                    legacyTarget
+                  ),
+                },
+              ]
+            : [];
+        });
+      })
+      .sort(
+        (left, right) =>
+          right.similarity - left.similarity ||
+          left.targetId.localeCompare(right.targetId) ||
+          left.sourceFindingId.localeCompare(right.sourceFindingId)
+      );
+    const findings = new Set<string>();
+    const targets = new Set<string>();
+    return pairs.flatMap(({ sourceFindingId, targetId }) => {
+      if (findings.has(sourceFindingId) || targets.has(targetId)) return [];
+      findings.add(sourceFindingId);
+      targets.add(targetId);
+      return [{ sourceFindingId, targetId }];
+    });
   }
 
   async projectLifecycle(

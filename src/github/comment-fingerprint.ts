@@ -150,6 +150,23 @@ export function extractInlineTitle(body: string): string {
   return stripSeverityPrefix(extractTitle(stripInlineFingerprintMarkers(body)));
 }
 
+/** Orders several plausible matches; it never decides whether one is a match. */
+export function inlineFindingSimilarity(
+  existing: InlineCommentReference,
+  candidate: InlineCommentReference
+): number {
+  const [left, right] = [existing.body, candidate.body].map(
+    stripInlineFingerprintMarkers
+  );
+  return (
+    diceSimilarity(
+      tokenize(extractTitle(left)),
+      tokenize(extractTitle(right))
+    ) +
+    diceSimilarity(tokenize(semanticText(left)), tokenize(semanticText(right)))
+  );
+}
+
 export function isLikelySameInlineFinding(
   existing: InlineCommentReference,
   candidate: InlineCommentReference

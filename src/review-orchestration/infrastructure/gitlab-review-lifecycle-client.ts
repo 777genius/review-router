@@ -192,16 +192,15 @@ export function createGitLabReviewLifecycleInventory(input: {
       const path =
         thread.position?.newPath ?? thread.position?.oldPath ?? 'unknown';
       const line = thread.position?.newLine ?? undefined;
-      const positionUsable =
-        thread.position !== null &&
-        thread.position.headSha === head &&
-        line !== undefined &&
-        isSafePath(path);
+      const anchored = thread.position?.headSha === head && line !== undefined;
       if (
-        !positionUsable &&
+        thread.position === null &&
         !warnings.includes('gitlab_review_position_unavailable')
       )
         warnings.push('gitlab_review_position_unavailable');
+      const originalLine = anchored
+        ? thread.position?.oldLine
+        : (line ?? thread.position?.oldLine);
       const parentEdited = thread.parentUpdatedAt !== thread.parentCreatedAt;
       const prompt: LifecycleTarget = {
         targetId: thread.targetId,
@@ -211,14 +210,16 @@ export function createGitLabReviewLifecycleInventory(input: {
         title,
         message,
         originalPath: thread.position?.oldPath ?? path,
-        ...(positionUsable ? { currentPath: path, currentLine: line } : {}),
-        ...(thread.position?.oldLine
-          ? { originalLine: thread.position.oldLine }
-          : {}),
+        // GitLab leaves the position on the old head once the line changes,
+        // which is what a fix does. Like an outdated GitHub thread, it keeps
+        // its file and original line and is verified against the current file.
+        ...(thread.position ? { currentPath: path } : {}),
+        ...(anchored ? { currentLine: line } : {}),
+        ...(originalLine ? { originalLine } : {}),
         parentCommentId: thread.parentCommentId,
         parentCommentUpdatedAt: thread.parentUpdatedAt,
         threadCommentCount: thread.threadCommentCount,
-        viewerCanResolve: thread.resolvable && positionUsable,
+        viewerCanResolve: thread.resolvable && thread.position !== null,
         hasHumanReply: thread.hasHumanReply,
         trustedAuthor: true,
       };
@@ -247,7 +248,7 @@ export function createGitLabReviewLifecycleInventory(input: {
         message,
         diffHunk: null,
         isResolved: false,
-        trusted: positionUsable && clean.length > 0,
+        trusted: thread.position !== null && clean.length > 0,
         hasHumanReply: thread.hasHumanReply,
         parentEdited,
         markerAmbiguous: false,

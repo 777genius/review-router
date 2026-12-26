@@ -1175,6 +1175,97 @@ function severityRank(severity: FindingSeverity): number {
   }[severity];
 }
 
+describe('repeated review of open threads', () => {
+  const lineage = (digit: string) => `rrl_${digit.repeat(32)}`;
+  const build = (lifecycle: CurrentLifecycleInventory) => {
+    const policy = new LegacyReviewProjectionPolicyAdapter({
+      ...DEFAULT_CONFIG,
+      inlineMinAgreement: 1,
+    });
+    return new BuildCurrentReviewProjection({
+      lifecycleInventory: new MutableInventoryPort(lifecycle),
+      findingPolicy: policy,
+      lifecyclePolicy: policy,
+      presentationPolicy: policy,
+      mergeGatePolicy: policy,
+      limits: testLimits(),
+    });
+  };
+  // Wording taken from two consecutive reviews of the same merge request.
+  const loop = {
+    title:
+      'Loop uses i <= orders.length, causing out-of-bounds access on the last iteration.',
+    message:
+      'Loop uses `i <= orders.length`, causing out-of-bounds access on the last iteration. `orders[orders.length]` is undefined.',
+  };
+  const guard = {
+    title: 'No null/undefined check on orders, and no empty-array guard.',
+    message:
+      'No null/undefined check on `orders`, and no empty-array guard. If `orders` is empty, this returns NaN.',
+  };
+  const threads = [
+    target({
+      targetId: 'target-loop',
+      threadId: 'thread-loop',
+      trustedMarker: lineage('1'),
+      ...loop,
+    }),
+    target({
+      targetId: 'target-guard',
+      threadId: 'thread-guard',
+      trustedMarker: lineage('2'),
+      ...guard,
+    }),
+  ];
+  const input = command({
+    currentFindings: [
+      finding({
+        normalizedFailureModeHash: 'reworded-failure',
+        title:
+          'Loop uses i <= orders.length, causing an off-by-one access to orders[orders.length].',
+        message:
+          'Loop uses `i <= orders.length`, causing an off-by-one access to `orders[orders.length]` (undefined) on the last iteration.',
+      }),
+    ],
+    priorLineageHints: [
+      hint({
+        lineageId: lineage('1'),
+        trustedMarker: lineage('1'),
+        normalizedFailureModeHash: 'loop-failure',
+        ...loop,
+      }),
+      hint({
+        lineageId: lineage('2'),
+        trustedMarker: lineage('2'),
+        normalizedFailureModeHash: 'guard-failure',
+        ...guard,
+      }),
+    ],
+  });
+
+  it('keeps a reworded finding on its open thread instead of publishing it again', async () => {
+    const { envelope } = await build(inventory({ targets: threads })).execute(
+      input
+    );
+    expect(
+      envelope.occurrences.map(({ lineageId, state }) => [lineageId, state])
+    ).toEqual([
+      [lineage('1'), FindingOccurrenceState.Reconfirmed],
+      [lineage('2'), FindingOccurrenceState.Uncertain],
+    ]);
+    expect(envelope.publishing.inlineReviewChunks).toEqual([]);
+  });
+
+  it('publishes the finding when its thread no longer has a line in the diff', async () => {
+    const { envelope } = await build(
+      inventory({
+        targets: threads.map(({ currentLine: _line, ...thread }) => thread),
+      })
+    ).execute(input);
+    expect(envelope.publishing.inlineReviewChunks[0]?.comments).toHaveLength(1);
+  });
+});
+
 describe('accepted companion confirmations', () => {
   const companion = (
     targets: readonly ReturnType<typeof target>[],

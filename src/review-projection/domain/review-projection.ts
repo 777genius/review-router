@@ -282,6 +282,12 @@ export interface LifecycleVerificationFact {
     | 'native_resolved';
 }
 
+/** One current finding that repeats one still-open, still-anchored thread. */
+export interface RecurrenceLink {
+  readonly sourceFindingId: string;
+  readonly targetId: string;
+}
+
 export interface LifecycleProjectionDecision {
   readonly targetId: string;
   readonly verdict: LifecycleRevalidationVerdict;

@@ -120014,7 +120014,7 @@ function providerFailureMessage(notice, incompleteReview = false) {
     return incompleteReview ? "The review used its whole allowance of model requests before it reached every file. This review is incomplete and does not approve the changes." : "The review used its whole allowance of model requests before it finished. The result is incomplete.";
   if (notice !== "upstream_failure" && notice !== "upstream_failure_unknown" && notice !== "request_outcome_unknown")
     return void 0;
-  return (notice === "request_outcome_unknown" ? "The review service could not confirm the result. " : "The review provider did not return a usable result. ") + (notice === "upstream_failure_unknown" ? "The request outcome is unknown. " : notice === "request_outcome_unknown" ? "The request may have reached the provider. " : "") + (notice === "upstream_failure_unknown" || notice === "request_outcome_unknown" ? "ReviewRouter did not retry automatically to avoid duplicate work. " : "") + (incompleteReview ? "This review is incomplete and does not approve the changes. " : "An incomplete review does not approve the changes. ") + (notice === "upstream_failure_unknown" || notice === "request_outcome_unknown" ? "The earlier request may still be running after this GitHub run finishes. Starting a new review may repeat that work." : "Wait for this run to finish, then start a new review.");
+  return (notice === "request_outcome_unknown" ? "The review service could not confirm the result. " : "The review provider did not return a usable result. ") + (notice === "upstream_failure_unknown" ? "The request outcome is unknown. " : notice === "request_outcome_unknown" ? "The request may have reached the provider. " : "") + (notice === "upstream_failure_unknown" || notice === "request_outcome_unknown" ? "ReviewRouter did not retry automatically to avoid duplicate work. " : "") + (incompleteReview ? "This review is incomplete and does not approve the changes. " : "An incomplete review does not approve the changes. ") + (notice === "upstream_failure_unknown" || notice === "request_outcome_unknown" ? "The earlier request may still be running after this run finishes. Starting a new review may repeat that work." : "Wait for this run to finish, then start a new review.");
 }
 
 // src/control-plane/generated/review-action-v2/review-model-dispatch-contract.ts
@@ -206766,6 +206766,17 @@ function extractInlineSeverity(body2) {
 function extractInlineTitle(body2) {
   return stripSeverityPrefix(extractTitle(stripInlineFingerprintMarkers(body2)));
 }
+function repeatsHistoricalClaim(previous, current) {
+  const words = (text4) => semanticText(text4).toLowerCase().match(/[\p{L}\p{N}_'’]+/gu) ?? [];
+  const left = words(previous);
+  const right = words(current);
+  const negated = (tokens) => tokens.some(
+    (token) => /^(?:no|not|never|without|cannot)$|n['’]t$/u.test(token)
+  );
+  const pairs2 = (tokens) => new Set(tokens.slice(1).map((word, i) => tokens[i] + " " + word));
+  const tail = (tokens) => new Set(tokens.slice(Math.floor(tokens.length / 2)));
+  return Math.min(left.length, right.length) >= 10 && !negated(left) && !negated(right) && diceSimilarity(new Set(left), new Set(right)) >= 0.72 && diceSimilarity(pairs2(left), pairs2(right)) >= 0.5 && diceSimilarity(tail(left), tail(right)) >= 0.45;
+}
 function inlineFindingSimilarity(existing, candidate) {
   const [left, right] = [existing.body, candidate.body].map(
     stripInlineFingerprintMarkers
@@ -207895,6 +207906,7 @@ var BuildCurrentReviewProjection = class {
       }));
     validateLifecycleDecisions(inventory, lifecycleDecisions);
     const recurrenceLinks = this.dependencies.lifecyclePolicy.linkRecurrences?.({
+      priorLineageHints: command.priorLineageHints,
       findings: selectedFindings,
       inventory
     }) ?? [];
@@ -213438,10 +213450,6 @@ var LegacyReviewProjectionPolicyAdapter = class {
       )
     ).map((target) => target.targetId);
   }
-  /**
-   * Same matching and liveness rule as the direct GitHub comment dedupe: only a
-   * thread still anchored in the current diff stands in for a repeated finding.
-   */
   linkRecurrences(query) {
     const pairs2 = query.inventory.targets.filter(isAnchoredOpenThread).flatMap((target) => {
       const legacyTarget = toLegacyLifecycleTarget(target);
@@ -213468,12 +213476,39 @@ var LegacyReviewProjectionPolicyAdapter = class {
     );
     const findings = /* @__PURE__ */ new Set();
     const targets = /* @__PURE__ */ new Set();
-    return pairs2.flatMap(({ sourceFindingId, targetId }) => {
+    const links = pairs2.flatMap(({ sourceFindingId, targetId }) => {
       if (findings.has(sourceFindingId) || targets.has(targetId)) return [];
       findings.add(sourceFindingId);
       targets.add(targetId);
       return [{ sourceFindingId, targetId }];
     });
+    for (const hint of query.priorLineageHints) {
+      if (!hint.active || !hint.line || hint.trustedMarker !== hint.lineageId)
+        continue;
+      const threads = query.inventory.targets.filter(
+        (target) => target.trustedMarker === hint.lineageId
+      );
+      const thread = threads[0];
+      if (threads.length !== 1 || !thread || targets.has(thread.targetId) || thread.currentLine !== void 0 || thread.disposition === "command_suppressed" /* CommandSuppressed */ || thread.currentPath !== hint.filePath || thread.originalLine !== hint.line)
+        continue;
+      const sameLine = (item) => item.filePath === hint.filePath && item.line === hint.line;
+      const candidates = query.findings.filter(sameLine);
+      const candidate = candidates[0];
+      if (candidates.length !== 1 || !candidate || candidate.anchorVerified !== true || findings.has(candidate.sourceFindingId) || hint.category !== candidate.category || hint.symbolAnchor !== candidate.symbolAnchor || query.priorLineageHints.some(
+        (other) => other !== hint && other.active && sameLine(other)
+      ) || !repeatsHistoricalClaim(hint.message, candidate.message) || !currentFindingMatchesTarget(
+        toLegacyFinding(candidate),
+        toLegacyLifecycleTarget(thread)
+      ))
+        continue;
+      findings.add(candidate.sourceFindingId);
+      targets.add(thread.targetId);
+      links.push({
+        sourceFindingId: candidate.sourceFindingId,
+        targetId: thread.targetId
+      });
+    }
+    return links;
   }
   async projectLifecycle(query) {
     const targets = query.inventory.targets.filter(

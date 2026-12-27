@@ -173,9 +173,11 @@ describe('NodeCodexAppServerTurnRunner', () => {
   it('keeps the cumulative event stream bounded', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'rr-app-server-test-'));
     const server = path.join(root, 'oversized-stream-app-server.cjs');
+    // Each batch contains only ignored lines, so chunk boundaries cannot
+    // trigger a protocol error before the cumulative byte budget.
     await writeFile(
       server,
-      "process.stdin.once('data',()=>{for(let i=0;i<20;i+=1)process.stdout.write(JSON.stringify({id:i,padding:'x'.repeat(100)})+'\\n');});setTimeout(()=>{},10000);",
+      "process.stdin.once('data',()=>{setInterval(()=>process.stdout.write('\\n'.repeat(100)),5);});",
       'utf8'
     );
     const observed = jest.fn();

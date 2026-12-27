@@ -76,6 +76,28 @@ describe('reviewer summary markdown', () => {
     ).not.toContain('merge=');
   });
 
+  it('replaces the standalone risk image when oversized coverage is downgraded', () => {
+    const summary = renderReviewerSummaryMarkdown({
+      ...cleanRiskInput,
+      coverage: { ...coverage, totalFiles: 10000 },
+    });
+    expect(summary).toContain('/review-risk/v1.svg?merge=1&security=unknown');
+    expect(summary).not.toContain('/review-banner/v1.svg');
+
+    const incomplete = markReviewSummaryIncomplete({
+      summary,
+      language: 'English',
+      preliminaryFindingCount: 0,
+      reviewedHeadSha: headSha,
+      bannerBaseUrl: cleanRiskInput.bannerBaseUrl,
+    });
+    expect(incomplete.match(/\/review-risk\/v1\.svg/g)).toHaveLength(1);
+    expect(incomplete).toContain(
+      '/review-risk/v1.svg?merge=unknown&security=unknown'
+    );
+    expect(incomplete).not.toContain('merge=1');
+  });
+
   it('does not derive a reassuring level from partial review or diff coverage', () => {
     const partialReviews = [
       { ...cleanRiskInput, coverage: { ...coverage, complete: false } },

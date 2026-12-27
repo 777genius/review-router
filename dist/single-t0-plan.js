@@ -211132,15 +211132,11 @@ function renderReviewerSummaryMarkdown(input) {
   const banner = renderReviewerBanner(input, incomplete, counts, risk);
   if (banner) lines.push("", banner);
   if (risk) {
-    if (!banner) {
-      const fallback = renderReviewRiskImage(
-        input.bannerBaseUrl,
-        risk.merge,
-        risk.security
-      );
-      if (fallback) lines.push("", fallback);
-    }
-    lines.push("", risk.markdown);
+    const fallback = banner ? "" : renderReviewRiskImage(input.bannerBaseUrl, risk.merge, risk.security);
+    const markdown = fallback ? risk.markdown.replace(riskStart, `${riskStart}
+${fallback}
+`) : risk.markdown;
+    lines.push("", markdown);
   }
   let omitted = false;
   const pushWarning = (value) => {

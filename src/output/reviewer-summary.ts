@@ -441,15 +441,13 @@ export function renderReviewerSummaryMarkdown(
   const banner = renderReviewerBanner(input, incomplete, counts, risk);
   if (banner) lines.push('', banner);
   if (risk) {
-    if (!banner) {
-      const fallback = renderReviewRiskImage(
-        input.bannerBaseUrl,
-        risk.merge,
-        risk.security
-      );
-      if (fallback) lines.push('', fallback);
-    }
-    lines.push('', risk.markdown);
+    const fallback = banner
+      ? ''
+      : renderReviewRiskImage(input.bannerBaseUrl, risk.merge, risk.security);
+    const markdown = fallback
+      ? risk.markdown.replace(riskStart, `${riskStart}\n${fallback}\n`)
+      : risk.markdown;
+    lines.push('', markdown);
   }
   let omitted = false;
   // Allocate before optional bodies: state and actionable warnings can never be

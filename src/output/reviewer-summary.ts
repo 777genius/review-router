@@ -1000,13 +1000,35 @@ function riskLabel(level: RiskLevel): string {
     : `${riskLabels[level]} · level ${level} of 5`;
 }
 
+function renderRiskHeader(input: {
+  readonly merge: RiskLevel;
+  readonly security: RiskLevel;
+  readonly headSha?: string;
+  readonly bannerBaseUrl?: string;
+}): string[] {
+  const image = renderReviewRiskImage(
+    input.bannerBaseUrl,
+    input.merge,
+    input.security
+  );
+  return [
+    ...(image ? [image, ''] : []),
+    `**Merge risk:** ${riskLabel(input.merge)}  `,
+    `**Security risk:** ${riskLabel(input.security)}  `,
+    ...(input.headSha && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(input.headSha)
+      ? [`Reviewed commit: \`${input.headSha.slice(0, 12)}\``]
+      : []),
+  ];
+}
+
 function renderReviewerRisk(
   input: ReviewerSummaryInput,
   incomplete: boolean,
   counts: SeverityCounts
 ): string {
   const change = input.riskChange;
-  if (!change || !/^[a-f0-9]{40,64}$/i.test(change.headSha)) return '';
+  if (!change || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(change.headSha))
+    return '';
   const headSha = input.reviewInfo?.headSha ?? input.source?.headSha;
   if (headSha && change.headSha !== headSha) return '';
   const currentPaths = new Set(change.paths);
@@ -1031,17 +1053,13 @@ function renderReviewerRisk(
     ),
     prior: input.reviewPresentation?.verification ?? input.verification,
   });
-  const image = renderReviewRiskImage(
-    input.bannerBaseUrl,
-    assessment.merge,
-    assessment.security
-  );
   return [
     riskStart,
-    ...(image ? [image, ''] : []),
-    `**Merge risk:** ${riskLabel(assessment.merge)}  `,
-    `**Security risk:** ${riskLabel(assessment.security)}  `,
-    `Reviewed commit: \`${change.headSha.slice(0, 12)}\``,
+    ...renderRiskHeader({
+      ...assessment,
+      headSha: change.headSha,
+      bannerBaseUrl: input.bannerBaseUrl,
+    }),
     '',
     '<details>',
     '<summary>Why these levels?</summary>',
@@ -1074,6 +1092,9 @@ export function markReviewSummaryIncomplete(input: {
   readonly summary: string;
   readonly language: string | undefined;
   readonly preliminaryFindingCount: number;
+  /** The publishing caller supplies these independently of the prior summary. */
+  readonly reviewedHeadSha?: string;
+  readonly bannerBaseUrl?: string;
 }): string {
   const copy = reviewerSummaryCopy(input.language);
   if (!input.summary.includes(REVIEW_SUMMARY_STATUS_COMPLETE_MARKER)) {
@@ -1100,7 +1121,16 @@ export function markReviewSummaryIncomplete(input: {
   const current =
     riskStartIndex >= 0 && riskEndIndex >= 0
       ? rewritten.slice(0, riskStartIndex) +
-        '**Merge risk:** Insufficient evidence  \n**Security risk:** Insufficient evidence' +
+        [
+          riskStart,
+          ...renderRiskHeader({
+            merge: 'unknown',
+            security: 'unknown',
+            headSha: input.reviewedHeadSha,
+            bannerBaseUrl: input.bannerBaseUrl,
+          }),
+          riskEnd,
+        ].join('\n') +
         rewritten.slice(riskEndIndex + riskEnd.length)
       : rewritten;
   if (current.includes(copy.incompleteNote)) {

@@ -87,11 +87,26 @@ describe('reviewer summary markdown', () => {
     }
 
     const markedIncomplete = markReviewSummaryIncomplete({
-      summary: renderReviewerSummaryMarkdown(cleanRiskInput),
+      summary: renderReviewerSummaryMarkdown(cleanRiskInput)
+        .replace(
+          'https://reviewrouter.example/review-risk/v1.svg',
+          'https://foreign.example/review-risk/v1.svg'
+        )
+        .replace(headSha.slice(0, 12), 'b'.repeat(12)),
       language: 'English',
       preliminaryFindingCount: 0,
+      reviewedHeadSha: headSha,
+      bannerBaseUrl: cleanRiskInput.bannerBaseUrl,
     });
     expect(markedIncomplete).toContain('**Merge risk:** Insufficient evidence');
+    expect(markedIncomplete).toContain(
+      'https://reviewrouter.example/review-risk/v1.svg?merge=unknown&security=unknown'
+    );
+    expect(markedIncomplete).toContain(
+      'Reviewed commit: `' + headSha.slice(0, 12) + '`'
+    );
+    expect(markedIncomplete).not.toContain('foreign.example');
+    expect(markedIncomplete).not.toContain('b'.repeat(12));
     expect(markedIncomplete).not.toContain('merge=1');
   });
 

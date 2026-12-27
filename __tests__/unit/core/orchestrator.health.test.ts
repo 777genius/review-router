@@ -263,6 +263,7 @@ describe('ReviewOrchestrator health check guard rails', () => {
       formatter: { format: jest.fn().mockReturnValue('Cached review') } as any,
     });
 
+    const onFinalSummary = jest.fn();
     const review = await orchestrator.executeReview(
       makePR([
         {
@@ -272,8 +273,11 @@ describe('ReviewOrchestrator health check guard rails', () => {
           deletions: 0,
           changes: 1,
         },
-      ])
+      ]),
+      onFinalSummary
     );
+
+    expect(onFinalSummary).toHaveBeenCalledWith('Cached review');
 
     expect(review.findings).toEqual([finding]);
     expect(providerRegistry.createProviders).not.toHaveBeenCalled();

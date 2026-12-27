@@ -212,7 +212,10 @@ export class ReviewOrchestrator {
     }
   }
 
-  async execute(prNumber: number): Promise<Review | null> {
+  async execute(
+    prNumber: number,
+    onFinalSummary?: (markdown: string) => void
+  ): Promise<Review | null> {
     const pr = await this.components.prLoader.load(prNumber);
     const skipReason = this.shouldSkip(pr);
     if (skipReason) {
@@ -220,7 +223,7 @@ export class ReviewOrchestrator {
       return null;
     }
 
-    return this.executeReview(pr);
+    return this.executeReview(pr, onFinalSummary);
   }
 
   /**
@@ -231,8 +234,22 @@ export class ReviewOrchestrator {
    * When filtering or transforming the PR context, a new object is created with spread syntax.
    * Tests verify that pr.files array is not modified by this function.
    */
-  async executeReview(pr: PRContext): Promise<Review> {
+  async executeReview(
+    pr: PRContext,
+    onFinalSummary?: (markdown: string) => void
+  ): Promise<Review> {
     const riskChange = riskChangeFromPr(pr);
+    const formatSummary = (
+      review: Review,
+      currentRiskFindings?: readonly Finding[]
+    ) => {
+      const markdown = this.components.formatter.format(review, {
+        riskChange,
+        currentRiskFindings,
+      });
+      onFinalSummary?.(markdown);
+      return markdown;
+    };
     const { config } = this.components;
     this.tokenTelemetryTotals = {
       promptTokens: 0,
@@ -299,9 +316,7 @@ export class ReviewOrchestrator {
               mode: 'full',
             }
           );
-          const markdown = this.components.formatter.format(trivialReview, {
-            riskChange,
-          });
+          const markdown = formatSummary(trivialReview);
           await this.components.commentPoster.postSummary(
             pr.number,
             markdown,
@@ -475,9 +490,7 @@ export class ReviewOrchestrator {
           reusedReview,
           configuredLifecycleMode
         );
-        const reusedMarkdown = this.components.formatter.format(reusedReview, {
-          riskChange,
-        });
+        const reusedMarkdown = formatSummary(reusedReview);
         if (progressTracker) {
           await progressTracker.replaceWith(
             this.markReviewRouterSummary(reusedMarkdown)
@@ -1678,10 +1691,7 @@ export class ReviewOrchestrator {
         review.threadLifecycle = lifecycle;
       }
 
-      const markdown = this.components.formatter.format(review, {
-        riskChange,
-        currentRiskFindings: freshCurrentFindings,
-      });
+      const markdown = formatSummary(review, freshCurrentFindings);
       await this.updatePullRequestDescription(pr);
 
       // Detect and record suggestion acceptances (positive feedback)

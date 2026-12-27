@@ -149209,7 +149209,7 @@ var import_os5 = require("os");
 // package.json
 var package_default = {
   name: "review-router",
-  version: "1.0.250",
+  version: "1.0.251",
   description: "ReviewRouter GitHub Action for PR summaries, inline findings, and optional merge-blocking checks.",
   main: "dist/index.js",
   type: "commonjs",
@@ -211560,9 +211560,23 @@ var riskEnd = "<!-- reviewrouter:risks:end -->";
 function riskLabel(level) {
   return level === "unknown" ? riskLabels[level] : `${riskLabels[level]} \xB7 level ${level} of 5`;
 }
+function renderRiskHeader(input) {
+  const image = renderReviewRiskImage(
+    input.bannerBaseUrl,
+    input.merge,
+    input.security
+  );
+  return [
+    ...image ? [image, ""] : [],
+    `**Merge risk:** ${riskLabel(input.merge)}  `,
+    `**Security risk:** ${riskLabel(input.security)}  `,
+    ...input.headSha && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(input.headSha) ? [`Reviewed commit: \`${input.headSha.slice(0, 12)}\``] : []
+  ];
+}
 function renderReviewerRisk(input, incomplete, counts) {
   const change = input.riskChange;
-  if (!change || !/^[a-f0-9]{40,64}$/i.test(change.headSha)) return "";
+  if (!change || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(change.headSha))
+    return "";
   const headSha = input.reviewInfo?.headSha ?? input.source?.headSha;
   if (headSha && change.headSha !== headSha) return "";
   const currentPaths = new Set(change.paths);
@@ -211578,17 +211592,13 @@ function renderReviewerRisk(input, incomplete, counts) {
     ),
     prior: input.reviewPresentation?.verification ?? input.verification
   });
-  const image = renderReviewRiskImage(
-    input.bannerBaseUrl,
-    assessment.merge,
-    assessment.security
-  );
   return [
     riskStart,
-    ...image ? [image, ""] : [],
-    `**Merge risk:** ${riskLabel(assessment.merge)}  `,
-    `**Security risk:** ${riskLabel(assessment.security)}  `,
-    `Reviewed commit: \`${change.headSha.slice(0, 12)}\``,
+    ...renderRiskHeader({
+      ...assessment,
+      headSha: change.headSha,
+      bannerBaseUrl: input.bannerBaseUrl
+    }),
     "",
     "<details>",
     "<summary>Why these levels?</summary>",

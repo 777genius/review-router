@@ -1643,7 +1643,13 @@ async function runReviewComputation(input: {
     config.dryRun = true;
     const components = await createComponents(config, input.checkoutToken);
     const prNumber = readPullRequestEvent().number;
-    const review = await new ReviewOrchestrator(components).execute(prNumber);
+    let markdown = '';
+    const review = await new ReviewOrchestrator(components).execute(
+      prNumber,
+      (summary) => {
+        markdown = summary;
+      }
+    );
 
     if (review) {
       core.setOutput('findings_count', review.findings.length);
@@ -1664,7 +1670,7 @@ async function runReviewComputation(input: {
       skipped: !review,
       userDryRun,
       review: review ?? undefined,
-      markdown: review ? components.formatter.format(review) : '',
+      markdown,
       blockingFailure: review
         ? formatBlockingFindingFailure(
             review,

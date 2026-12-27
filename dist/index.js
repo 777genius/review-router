@@ -146242,9 +146242,23 @@ var riskEnd = "<!-- reviewrouter:risks:end -->";
 function riskLabel(level) {
   return level === "unknown" ? riskLabels[level] : `${riskLabels[level]} \xB7 level ${level} of 5`;
 }
+function renderRiskHeader(input) {
+  const image = renderReviewRiskImage(
+    input.bannerBaseUrl,
+    input.merge,
+    input.security
+  );
+  return [
+    ...image ? [image, ""] : [],
+    `**Merge risk:** ${riskLabel(input.merge)}  `,
+    `**Security risk:** ${riskLabel(input.security)}  `,
+    ...input.headSha && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(input.headSha) ? [`Reviewed commit: \`${input.headSha.slice(0, 12)}\``] : []
+  ];
+}
 function renderReviewerRisk(input, incomplete, counts) {
   const change = input.riskChange;
-  if (!change || !/^[a-f0-9]{40,64}$/i.test(change.headSha)) return "";
+  if (!change || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(change.headSha))
+    return "";
   const headSha = input.reviewInfo?.headSha ?? input.source?.headSha;
   if (headSha && change.headSha !== headSha) return "";
   const currentPaths = new Set(change.paths);
@@ -146260,17 +146274,13 @@ function renderReviewerRisk(input, incomplete, counts) {
     ),
     prior: input.reviewPresentation?.verification ?? input.verification
   });
-  const image = renderReviewRiskImage(
-    input.bannerBaseUrl,
-    assessment.merge,
-    assessment.security
-  );
   return [
     riskStart,
-    ...image ? [image, ""] : [],
-    `**Merge risk:** ${riskLabel(assessment.merge)}  `,
-    `**Security risk:** ${riskLabel(assessment.security)}  `,
-    `Reviewed commit: \`${change.headSha.slice(0, 12)}\``,
+    ...renderRiskHeader({
+      ...assessment,
+      headSha: change.headSha,
+      bannerBaseUrl: input.bannerBaseUrl
+    }),
     "",
     "<details>",
     "<summary>Why these levels?</summary>",
@@ -162021,14 +162031,14 @@ var ReviewOrchestrator = class {
     providersWithUsage: 0,
     totalProviderResults: 0
   };
-  async execute(prNumber) {
+  async execute(prNumber, onFinalSummary) {
     const pr2 = await this.components.prLoader.load(prNumber);
     const skipReason = this.shouldSkip(pr2);
     if (skipReason) {
       logger.info(`Skipping review: ${skipReason}`);
       return null;
     }
-    return this.executeReview(pr2);
+    return this.executeReview(pr2, onFinalSummary);
   }
   /**
    * Execute review on a given PR context
@@ -162038,8 +162048,16 @@ var ReviewOrchestrator = class {
    * When filtering or transforming the PR context, a new object is created with spread syntax.
    * Tests verify that pr.files array is not modified by this function.
    */
-  async executeReview(pr2) {
+  async executeReview(pr2, onFinalSummary) {
     const riskChange = riskChangeFromPr(pr2);
+    const formatSummary = (review2, currentRiskFindings) => {
+      const markdown = this.components.formatter.format(review2, {
+        riskChange,
+        currentRiskFindings
+      });
+      onFinalSummary?.(markdown);
+      return markdown;
+    };
     const { config: config2 } = this.components;
     this.tokenTelemetryTotals = {
       promptTokens: 0,
@@ -162099,9 +162117,7 @@ var ReviewOrchestrator = class {
               mode: "full"
             }
           );
-          const markdown2 = this.components.formatter.format(trivialReview, {
-            riskChange
-          });
+          const markdown2 = formatSummary(trivialReview);
           await this.components.commentPoster.postSummary(
             pr2.number,
             markdown2,
@@ -162242,9 +162258,7 @@ var ReviewOrchestrator = class {
           reusedReview,
           configuredLifecycleMode
         );
-        const reusedMarkdown = this.components.formatter.format(reusedReview, {
-          riskChange
-        });
+        const reusedMarkdown = formatSummary(reusedReview);
         if (progressTracker) {
           await progressTracker.replaceWith(
             this.markReviewRouterSummary(reusedMarkdown)
@@ -163220,10 +163234,7 @@ var ReviewOrchestrator = class {
         }
         review.threadLifecycle = lifecycle;
       }
-      const markdown = this.components.formatter.format(review, {
-        riskChange,
-        currentRiskFindings: freshCurrentFindings
-      });
+      const markdown = formatSummary(review, freshCurrentFindings);
       await this.updatePullRequestDescription(pr2);
       if (config2.learningEnabled && this.components.acceptanceDetector && this.components.providerWeightTracker && this.components.githubClient) {
         try {
@@ -167272,7 +167283,7 @@ async function uploadUsageArtifact(name, file) {
 // package.json
 var package_default = {
   name: "review-router",
-  version: "1.0.250",
+  version: "1.0.251",
   description: "ReviewRouter GitHub Action for PR summaries, inline findings, and optional merge-blocking checks.",
   main: "dist/index.js",
   type: "commonjs",
@@ -255343,7 +255354,13 @@ async function runReviewComputation(input) {
     config2.dryRun = true;
     const components = await createComponents(config2, input.checkoutToken);
     const prNumber = readPullRequestEvent().number;
-    const review = await new ReviewOrchestrator(components).execute(prNumber);
+    let markdown = "";
+    const review = await new ReviewOrchestrator(components).execute(
+      prNumber,
+      (summary2) => {
+        markdown = summary2;
+      }
+    );
     if (review) {
       setOutput("findings_count", review.findings.length);
       setOutput(
@@ -255361,7 +255378,7 @@ async function runReviewComputation(input) {
       skipped: !review,
       userDryRun,
       review: review ?? void 0,
-      markdown: review ? components.formatter.format(review) : "",
+      markdown,
       blockingFailure: review ? formatBlockingFindingFailure(
         review,
         ConfigLoader.load().failOnSeverity

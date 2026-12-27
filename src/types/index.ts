@@ -242,7 +242,17 @@ export interface ProviderModelAttribution {
   actualModel?: string;
 }
 
+export const findingSecurityRiskEvidence = Symbol(
+  'findingSecurityRiskEvidence'
+);
+export type FindingSecurityRiskEvidence = Pick<
+  Finding,
+  'file' | 'line' | 'startLine' | 'endLine' | 'severity' | 'title' | 'message'
+>;
+
 export interface Finding {
+  /** In-memory presentation evidence that preserves contributor severity. */
+  [findingSecurityRiskEvidence]?: FindingSecurityRiskEvidence;
   /** Source identities unioned only when findings actually merge. */
   sourceFindingIds?: readonly string[];
   file: string;

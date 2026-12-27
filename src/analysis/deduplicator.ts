@@ -1,4 +1,5 @@
-import { Finding } from '../types';
+import { Finding, findingSecurityRiskEvidence } from '../types';
+import { securityRiskEvidence } from '../review-projection/domain/review-risk';
 import {
   getProviderVoteKeys,
   mergeProviderModels,
@@ -81,9 +82,21 @@ function mergeFindings(existing: Finding, incoming: Finding): Finding {
   ]);
   const betterMessage = chooseBetterText(existing.message, incoming.message);
   const betterTitle = chooseBetterTitle(existing.title, incoming.title);
+  const existingSecurity = securityRiskEvidence(existing);
+  const incomingSecurity = securityRiskEvidence(incoming);
+  const securityEvidence =
+    incomingSecurity &&
+    (!existingSecurity ||
+      SEVERITY_RANK[incomingSecurity.severity] >
+        SEVERITY_RANK[existingSecurity.severity])
+      ? incomingSecurity
+      : existingSecurity;
 
   return {
     ...existing,
+    ...(securityEvidence
+      ? { [findingSecurityRiskEvidence]: securityEvidence }
+      : {}),
     ...(existing.sourceFindingIds || incoming.sourceFindingIds
       ? {
           sourceFindingIds: Array.from(

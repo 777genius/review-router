@@ -293,6 +293,7 @@ export class BuildCurrentReviewProjection {
           ? { reviewerModels: command.reviewerModels }
           : {}),
         occurrences,
+        sourceFindings: command.currentFindings,
         lifecycle: { targets: inventory.targets, facts: lifecycleFacts },
         revisionFiles: command.revisionFiles,
         limits: this.limits,

@@ -8,10 +8,10 @@ import {
 export class MarkdownFormatter {
   constructor(private readonly options: ReviewerSummaryOptions = {}) {}
 
-  format(
-    review: Review,
-    options: ReviewerSummaryOptions = this.options
-  ): string {
-    return renderReviewSummary(review, undefined, options);
+  format(review: Review, options?: ReviewerSummaryOptions): string {
+    return renderReviewSummary(review, undefined, {
+      ...this.options,
+      ...options,
+    });
   }
 }

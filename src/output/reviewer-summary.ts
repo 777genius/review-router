@@ -12,7 +12,18 @@ import type {
 import { Finding, PRContext, Review, ReviewMetrics, Severity } from '../types';
 import { isLinkedCurrentFinding } from '../analysis/thread-lifecycle';
 import { coverageManifestFileStatusRank } from '../review-projection/domain';
-import { renderReviewBanner, reviewPresentationHeading } from './review-banner';
+import {
+  renderReviewBanner,
+  renderReviewRiskImage,
+  reviewPresentationHeading,
+} from './review-banner';
+import {
+  assessReviewerRisk,
+  riskLabels,
+  securityRiskEvidence,
+  type RiskChange,
+  type RiskLevel,
+} from '../review-projection/domain/review-risk';
 import type { ReviewPresentation } from '../review-projection/domain/review-presentation';
 import { countMaxConsecutiveBackticks } from '../utils/suggestion-formatter';
 import {
@@ -245,6 +256,9 @@ export type ReviewerSummaryOptions = {
   readonly source?: NonNullable<Review['sourceRevision']>;
   /** Trusted public origin; absent by default. Publication never fetches the image. */
   readonly bannerBaseUrl?: string;
+  readonly riskChange?: RiskChange;
+  /** Fresh or reconfirmed evidence for the assessed head. */
+  readonly currentRiskFindings?: readonly Finding[];
 };
 
 /** Reuse trusted target metadata without assigning links to deleted/unknown head paths. */
@@ -425,6 +439,8 @@ export function renderReviewerSummaryMarkdown(
   const chrome = compactCopy[locale];
   const banner = renderReviewerBanner(input, incomplete, counts);
   if (banner) lines.push('', banner);
+  const risk = renderReviewerRisk(input, incomplete, counts);
+  if (risk) lines.push('', risk);
   let omitted = false;
   // Allocate before optional bodies: state and actionable warnings can never be
   // displaced by an oversized finding, evidence, manifest, or provider trace.
@@ -976,10 +992,116 @@ export function renderReviewerLifecycleMarkdown(input: {
   return limitUtf8(blocks.join('\n\n'), maxSummaryBytes);
 }
 
+const riskStart = '<!-- reviewrouter:risks:start -->';
+const riskEnd = '<!-- reviewrouter:risks:end -->';
+
+function riskLabel(level: RiskLevel): string {
+  return level === 'unknown'
+    ? riskLabels[level]
+    : `${riskLabels[level]} · level ${level} of 5`;
+}
+
+function renderRiskHeader(input: {
+  readonly merge: RiskLevel;
+  readonly security: RiskLevel;
+  readonly headSha?: string;
+  readonly bannerBaseUrl?: string;
+}): string[] {
+  const image = renderReviewRiskImage(
+    input.bannerBaseUrl,
+    input.merge,
+    input.security
+  );
+  return [
+    ...(image ? [image, ''] : []),
+    `**Merge risk:** ${riskLabel(input.merge)}  `,
+    `**Security risk:** ${riskLabel(input.security)}  `,
+    ...(input.headSha && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(input.headSha)
+      ? [`Reviewed commit: \`${input.headSha.slice(0, 12)}\``]
+      : []),
+  ];
+}
+
+function renderReviewerRisk(
+  input: ReviewerSummaryInput,
+  incomplete: boolean,
+  counts: SeverityCounts
+): string {
+  const change = input.riskChange;
+  if (!change || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(change.headSha))
+    return '';
+  const headSha = input.reviewInfo?.headSha ?? input.source?.headSha;
+  if (headSha && change.headSha !== headSha) return '';
+  const currentPaths = new Set(change.paths);
+  const securityFindings = (input.currentRiskFindings ?? [])
+    .map(securityRiskEvidence)
+    .filter(
+      (finding): finding is NonNullable<typeof finding> =>
+        finding !== undefined &&
+        currentPaths.has(finding.file) &&
+        Number.isSafeInteger(finding.line) &&
+        finding.line >= 0
+    );
+  const assessment = assessReviewerRisk({
+    change,
+    complete:
+      !incomplete &&
+      input.coverage?.complete === true &&
+      !input.coverage.files?.some((file) => file.status !== 'full'),
+    counts,
+    currentSecuritySeverities: securityFindings.map(
+      (finding) => finding.severity
+    ),
+    prior: input.reviewPresentation?.verification ?? input.verification,
+  });
+  return [
+    riskStart,
+    ...renderRiskHeader({
+      ...assessment,
+      headSha: change.headSha,
+      bannerBaseUrl: input.bannerBaseUrl,
+    }),
+    '',
+    '<details>',
+    '<summary>Why these levels?</summary>',
+    '',
+    `**Merge risk:** ${assessment.mergeReasons.join('; ')}.`,
+    '',
+    securityFindings.length
+      ? '**Security risk:** highest severity among security findings reported for this revision. Other findings may lack security classification.'
+      : '**Security risk:** the review did not establish enough security-specific evidence to assign a level.',
+    ...(input.measurements?.cacheHit
+      ? [
+          '',
+          'This replay uses a completed snapshot without the original risk coverage or contributor evidence.',
+        ]
+      : []),
+    ...securityFindings
+      .sort(compareSummaryFindings)
+      .slice(0, 3)
+      .map((finding) =>
+        compactFindingLine(
+          finding,
+          compactFindingPresentation(
+            finding,
+            resolveReviewerSummaryLocale(input.language)
+          ).title,
+          input.source
+        )
+      ),
+    '',
+    '</details>',
+    riskEnd,
+  ].join('\n');
+}
+
 export function markReviewSummaryIncomplete(input: {
   readonly summary: string;
   readonly language: string | undefined;
   readonly preliminaryFindingCount: number;
+  /** The publishing caller supplies these independently of the prior summary. */
+  readonly reviewedHeadSha?: string;
+  readonly bannerBaseUrl?: string;
 }): string {
   const copy = reviewerSummaryCopy(input.language);
   if (!input.summary.includes(REVIEW_SUMMARY_STATUS_COMPLETE_MARKER)) {
@@ -1001,10 +1123,27 @@ export function markReviewSummaryIncomplete(input: {
     )
     .replace('alt="Review complete"', 'alt="Review incomplete"')
     .replace('alt="Review updated"', 'alt="Review incomplete"');
-  if (rewritten.includes(copy.incompleteNote)) {
-    return rewritten;
+  const riskStartIndex = rewritten.indexOf(riskStart);
+  const riskEndIndex = rewritten.indexOf(riskEnd, riskStartIndex);
+  const current =
+    riskStartIndex >= 0 && riskEndIndex >= 0
+      ? rewritten.slice(0, riskStartIndex) +
+        [
+          riskStart,
+          ...renderRiskHeader({
+            merge: 'unknown',
+            security: 'unknown',
+            headSha: input.reviewedHeadSha,
+            bannerBaseUrl: input.bannerBaseUrl,
+          }),
+          riskEnd,
+        ].join('\n') +
+        rewritten.slice(riskEndIndex + riskEnd.length)
+      : rewritten;
+  if (current.includes(copy.incompleteNote)) {
+    return current;
   }
-  return rewritten.replace(heading, `${heading}\n\n${copy.incompleteNote}`);
+  return current.replace(heading, `${heading}\n\n${copy.incompleteNote}`);
 }
 
 export function toReviewerSummaryFinding(

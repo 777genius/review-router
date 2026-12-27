@@ -79,6 +79,8 @@ export interface ReviewLifecyclePolicyPort {
 }
 
 export interface ProjectReviewPresentationQuery {
+  /** Admitted contributors before finding aggregation, for presentation only. */
+  readonly sourceFindings?: readonly CurrentFindingCandidate[];
   readonly reviewPresentation?: ReviewPresentation;
   readonly lifecycle?: {
     readonly targets: readonly LiveLifecycleTarget[];

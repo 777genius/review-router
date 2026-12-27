@@ -78,6 +78,9 @@ describe('production review projection coverage', () => {
     expect(completeSummary).toContain(
       'https://reviewrouter.org/review-banner/v1.svg?'
     );
+    expect(completeSummary).toContain(
+      '/review-risk/v1.svg?merge=1&security=unknown&layout=wide'
+    );
     const partial = await builder.build({
       acceptedEvidence: [evidence[0]],
       exhaustedWorkSlotIds: ['second'],
@@ -88,6 +91,12 @@ describe('production review projection coverage', () => {
       JSON.parse(partial.projectionEnvelopeCanonicalJson).publishing.summary
         .body
     ).toContain('1/2');
+    expect(
+      JSON.parse(partial.projectionEnvelopeCanonicalJson).publishing.summary
+        .body
+    ).toContain(
+      '/review-risk/v1.svg?merge=unknown&security=unknown&layout=wide'
+    );
     await expect(
       builder.build({
         acceptedEvidence: [
@@ -103,6 +112,44 @@ describe('production review projection coverage', () => {
         reviewRevisionHash: authorizationFacts.reviewRevisionHash,
       })
     ).rejects.toThrow('review_projection_coverage_manifest_scope_invalid');
+  });
+
+  it('assesses security from admitted contributors after managed finding aggregation', async () => {
+    const first = {
+      ...assignment('first', true),
+      providerKind: ReviewExecutionProviderKind.Ocr,
+      providerVoteIdentityHash: 'a'.repeat(64),
+    };
+    const second = {
+      ...assignment('second', true),
+      providerKind: ReviewExecutionProviderKind.Ocr,
+      providerVoteIdentityHash: 'b'.repeat(64),
+    };
+    const builder = projectionBuilder([first, second], { pr: collidingPr() });
+    const built = await builder.build({
+      acceptedEvidence: [
+        spanEvidence(
+          'first',
+          first.providerKind,
+          first.providerVoteIdentityHash
+        ),
+        spanEvidence(
+          'second',
+          second.providerKind,
+          second.providerVoteIdentityHash,
+          {
+            category: 'security',
+            severity: 'minor',
+          }
+        ),
+      ],
+      exhaustedWorkSlotIds: [],
+      reviewRevisionHash: authorizationFacts.reviewRevisionHash,
+    });
+    const envelope = JSON.parse(built.projectionEnvelopeCanonicalJson);
+    expect(envelope.occurrences).toHaveLength(1);
+    expect(envelope.occurrences[0].severity).toBe('major');
+    expect(envelope.publishing.summary.body).toContain('security=3');
   });
 
   it('completes coverage without a quota-skipped reviewer and names it in the summary', async () => {
@@ -2462,7 +2509,8 @@ function collidingPr() {
 function spanEvidence(
   workSlotId: string,
   providerKind: ReviewExecutionProviderKind,
-  providerVoteIdentityHash: string
+  providerVoteIdentityHash: string,
+  finding: { category?: string; severity?: string } = {}
 ) {
   const payloadCanonicalJson = JSON.stringify({
     payloadVersion: 2,
@@ -2479,6 +2527,7 @@ function spanEvidence(
         startLine: 1,
         suggestion: 'return ok();',
         title: 'Wrong return value',
+        ...finding,
       },
     ],
     normalizedLifecycleRevalidations: [],

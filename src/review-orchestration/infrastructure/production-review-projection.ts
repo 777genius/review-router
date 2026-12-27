@@ -26,6 +26,7 @@ import {
   type ReviewComparisonBaseline,
 } from '../../review-projection/domain';
 import { LegacyReviewProjectionPolicyAdapter } from '../../review-projection/infrastructure/legacy/legacy-review-projection-policy-adapter';
+import { riskChangeFromPr } from '../../review-projection/domain/review-risk';
 import { reviewerSummarySourceFromPr } from '../../output/reviewer-summary';
 import { ReviewExecutionProviderKind } from '../application';
 import type {
@@ -104,6 +105,7 @@ export function createProductionReviewProjectionBuilder(input: {
   const policy = new LegacyReviewProjectionPolicyAdapter(input.config, {
     bannerBaseUrl: REVIEW_ROUTER_WEB_ORIGIN,
     source: reviewerSummarySourceFromPr(input.pr),
+    riskChange: riskChangeFromPr(input.pr),
   });
   const projection = new BuildCurrentReviewProjection({
     lifecycleInventory: input.lifecycleInventory,

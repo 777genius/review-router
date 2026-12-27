@@ -437,10 +437,20 @@ export function renderReviewerSummaryMarkdown(
     lines.push('', providerFailure);
   if (incomplete && severityLine) lines.push('', severityLine);
   const chrome = compactCopy[locale];
-  const banner = renderReviewerBanner(input, incomplete, counts);
-  if (banner) lines.push('', banner);
   const risk = renderReviewerRisk(input, incomplete, counts);
-  if (risk) lines.push('', risk);
+  const banner = renderReviewerBanner(input, incomplete, counts, risk);
+  if (banner) lines.push('', banner);
+  if (risk) {
+    if (!banner) {
+      const fallback = renderReviewRiskImage(
+        input.bannerBaseUrl,
+        risk.merge,
+        risk.security
+      );
+      if (fallback) lines.push('', fallback);
+    }
+    lines.push('', risk.markdown);
+  }
   let omitted = false;
   // Allocate before optional bodies: state and actionable warnings can never be
   // displaced by an oversized finding, evidence, manifest, or provider trace.
@@ -1026,12 +1036,18 @@ function renderReviewerRisk(
   input: ReviewerSummaryInput,
   incomplete: boolean,
   counts: SeverityCounts
-): string {
+):
+  | {
+      readonly merge: RiskLevel;
+      readonly security: RiskLevel;
+      readonly markdown: string;
+    }
+  | undefined {
   const change = input.riskChange;
   if (!change || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(change.headSha))
-    return '';
+    return undefined;
   const headSha = input.reviewInfo?.headSha ?? input.source?.headSha;
-  if (headSha && change.headSha !== headSha) return '';
+  if (headSha && change.headSha !== headSha) return undefined;
   const currentPaths = new Set(change.paths);
   const securityFindings = (input.currentRiskFindings ?? [])
     .map(securityRiskEvidence)
@@ -1054,12 +1070,11 @@ function renderReviewerRisk(
     ),
     prior: input.reviewPresentation?.verification ?? input.verification,
   });
-  return [
+  const markdown = [
     riskStart,
     ...renderRiskHeader({
       ...assessment,
       headSha: change.headSha,
-      bannerBaseUrl: input.bannerBaseUrl,
     }),
     '',
     '<details>',
@@ -1093,6 +1108,7 @@ function renderReviewerRisk(
     '</details>',
     riskEnd,
   ].join('\n');
+  return { merge: assessment.merge, security: assessment.security, markdown };
 }
 
 export function markReviewSummaryIncomplete(input: {
@@ -1121,6 +1137,10 @@ export function markReviewSummaryIncomplete(input: {
       /(\/review-banner\/v[12]\.svg\?state=)complete(?=&amp;|&)/g,
       '$1incomplete'
     )
+    .replace(
+      /(\/review-banner\/v[12]\.svg\?[^"\n]*?)((?:&amp;|&)merge=)(?:[1-5]|unknown)((?:&amp;|&)security=)(?:[1-5]|unknown)/g,
+      '$1$2unknown$3unknown'
+    )
     .replace('alt="Review complete"', 'alt="Review incomplete"')
     .replace('alt="Review updated"', 'alt="Review incomplete"');
   const riskStartIndex = rewritten.indexOf(riskStart);
@@ -1134,7 +1154,12 @@ export function markReviewSummaryIncomplete(input: {
             merge: 'unknown',
             security: 'unknown',
             headSha: input.reviewedHeadSha,
-            bannerBaseUrl: input.bannerBaseUrl,
+            bannerBaseUrl:
+              /\/review-banner\/v[12]\.svg\?[^"\n]*?(?:&amp;|&)merge=unknown/.test(
+                rewritten
+              )
+                ? undefined
+                : input.bannerBaseUrl,
           }),
           riskEnd,
         ].join('\n') +
@@ -2903,7 +2928,8 @@ function escapeHtmlOutsideCodeSpans(value: string): string {
 function renderReviewerBanner(
   input: ReviewerSummaryInput,
   incomplete: boolean,
-  counts: SeverityCounts
+  counts: SeverityCounts,
+  risk?: { readonly merge: RiskLevel; readonly security: RiskLevel }
 ): string {
   return renderReviewBanner(
     input.bannerBaseUrl,
@@ -2924,6 +2950,7 @@ function renderReviewerBanner(
             },
           }
         : {}),
-    }
+    },
+    risk
   );
 }

@@ -20,6 +20,7 @@ import {
 import {
   assessReviewerRisk,
   riskLabels,
+  securityRiskEvidence,
   type RiskChange,
   type RiskLevel,
 } from '../review-projection/domain/review-risk';
@@ -1033,14 +1034,14 @@ function renderReviewerRisk(
   if (headSha && change.headSha !== headSha) return '';
   const currentPaths = new Set(change.paths);
   const securityFindings = (input.currentRiskFindings ?? [])
+    .map(securityRiskEvidence)
     .filter(
-      (finding) =>
-        finding.category?.trim().toLowerCase() === 'security' &&
+      (finding): finding is NonNullable<typeof finding> =>
+        finding !== undefined &&
         currentPaths.has(finding.file) &&
         Number.isSafeInteger(finding.line) &&
-        finding.line > 0
-    )
-    .map(toReviewerSummaryFinding);
+        finding.line >= 0
+    );
   const assessment = assessReviewerRisk({
     change,
     complete:
@@ -1067,8 +1068,14 @@ function renderReviewerRisk(
     `**Merge risk:** ${assessment.mergeReasons.join('; ')}.`,
     '',
     securityFindings.length
-      ? '**Security risk:** based on security findings from this revision.'
+      ? '**Security risk:** highest severity among security findings reported for this revision. Other findings may lack security classification.'
       : '**Security risk:** the review did not establish enough security-specific evidence to assign a level.',
+    ...(input.measurements?.cacheHit
+      ? [
+          '',
+          'This replay uses a completed snapshot without the original risk coverage or contributor evidence.',
+        ]
+      : []),
     ...securityFindings
       .sort(compareSummaryFindings)
       .slice(0, 3)

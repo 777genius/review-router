@@ -144,7 +144,7 @@ const MAX_OPTIONAL_AGENTIC_RETRY_PROMPT_TOKENS = 24_000;
 const REVIEW_OUTPUT_CONTRACT = [
   'FINAL OUTPUT CONTRACT:',
   'Return exactly one JSON object with exactly two top-level arrays: "findings" and "revalidations".',
-  'Each finding object must contain exactly these fields: "file", "startLine", "line", "endLine", "severity", "category", "title", "message", and "suggestion".',
+  'Each finding object must contain exactly these fields: "file", "startLine", "line", "endLine", "severity", "title", "message", and "suggestion".',
   'Each revalidation object must contain exactly these fields: "targetId", "fingerprint", "verdict", "confidence", "evidence", and "rationale".',
   'Each revalidation evidence object must contain exactly these fields: "path", "startLine", "endLine", and "reason".',
   'Return ONLY one valid JSON object.',
@@ -152,7 +152,6 @@ const REVIEW_OUTPUT_CONTRACT = [
   'If there are no findings and no lifecycle targets to revalidate, return exactly {"findings":[],"revalidations":[]}.',
   'Do not invent example findings or revalidations, and never copy schema descriptions or field names as field values.',
   'The "findings" array may be empty. "severity" must be one of "critical", "major", or "minor".',
-  'Set "category" to "security" for findings with a concrete security impact and to "correctness" for other findings.',
   'The "revalidations" array may be empty. Include entries only for targetId values listed in the deterministic prompt.',
   'When a finding covers a changed block, set "startLine" and "endLine" to its RIGHT-side range and keep "line" equal to "endLine". For a single line, use null for both range fields.',
   'The "suggestion" field is required; use null unless there is an exact safe replacement.',

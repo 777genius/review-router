@@ -295,12 +295,9 @@ export class PromptBuilder {
     );
 
     // Conditionally include suggestion field based on context size
-    pushLegacy(
-      'Set category to "security" for findings with a concrete security impact and to "correctness" for other findings.'
-    );
     if (skipSuggestions) {
       pushLegacy(
-        'Return JSON object: {"findings":[{file, startLine, line, endLine, severity, category, title, message}],"revalidations":[{targetId, fingerprint, verdict, confidence, evidence, rationale}]}',
+        'Return JSON object: {"findings":[{file, startLine, line, endLine, severity, title, message}],"revalidations":[{targetId, fingerprint, verdict, confidence, evidence, rationale}]}',
         ...jsonOnlyOutputRules,
         'Use startLine/endLine for a changed block when useful; keep line equal to endLine. Use null for startLine/endLine on single-line findings.',
         'If no existing findings are provided for revalidation, return "revalidations": [].',
@@ -308,7 +305,7 @@ export class PromptBuilder {
       );
     } else {
       pushLegacy(
-        'Return JSON object: {"findings":[{file, startLine, line, endLine, severity, category, title, message, suggestion}],"revalidations":[{targetId, fingerprint, verdict, confidence, evidence, rationale}]}',
+        'Return JSON object: {"findings":[{file, startLine, line, endLine, severity, title, message, suggestion}],"revalidations":[{targetId, fingerprint, verdict, confidence, evidence, rationale}]}',
         ...jsonOnlyOutputRules,
         'Use startLine/endLine for a changed block when useful; keep line equal to endLine. Use null for startLine/endLine on single-line findings.',
         'If no existing findings are provided for revalidation, return "revalidations": [].',
@@ -319,7 +316,7 @@ export class PromptBuilder {
         '  - NOT fixable: architectural issues, design suggestions, unclear requirements',
         '  - "suggestion" must be EXACT replacement code for the problematic line(s)',
         '  - Include ONLY the fixed code, no explanations or comments',
-        '  - Example: {"file": "x.ts", "startLine": null, "line": 10, "endLine": null, "severity": "major", "category": "correctness",',
+        '  - Example: {"file": "x.ts", "startLine": null, "line": 10, "endLine": null, "severity": "major",',
         '             "title": "Null reference", "message": "...",',
         '             "suggestion": "const user = users?.find(u => u.id === id) ?? null;"}',
         ''

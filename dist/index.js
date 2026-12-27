@@ -123313,6 +123313,9 @@ var ReviewDepth = /* @__PURE__ */ ((ReviewDepth2) => {
   ReviewDepth2["Thorough"] = "thorough";
   return ReviewDepth2;
 })(ReviewDepth || {});
+var findingSecurityRiskEvidence = Symbol(
+  "findingSecurityRiskEvidence"
+);
 
 // src/utils/logger.ts
 var LEVELS = {
@@ -128529,7 +128532,6 @@ function buildReviewFindingsSchema() {
             "line",
             "endLine",
             "severity",
-            "category",
             "title",
             "message",
             "suggestion"
@@ -128543,7 +128545,6 @@ function buildReviewFindingsSchema() {
               type: "string",
               enum: ["critical", "major", "minor"]
             },
-            category: { type: "string", enum: ["security", "correctness"] },
             title: { type: "string" },
             message: { type: "string" },
             suggestion: { type: ["string", "null"] }
@@ -128635,9 +128636,6 @@ function parseReviewOutputStrict(content, providerLabel) {
     if (startLine !== void 0 && endLine !== void 0 && startLine < endLine) {
       finding.startLine = startLine;
       finding.endLine = endLine;
-    }
-    if (raw.category === "security" || raw.category === "correctness") {
-      finding.category = raw.category;
     }
     if (typeof raw.suggestion === "string" && raw.suggestion.trim()) {
       finding.suggestion = raw.suggestion;
@@ -134490,7 +134488,7 @@ var MAX_OPTIONAL_AGENTIC_RETRY_PROMPT_TOKENS = 24e3;
 var REVIEW_OUTPUT_CONTRACT = [
   "FINAL OUTPUT CONTRACT:",
   'Return exactly one JSON object with exactly two top-level arrays: "findings" and "revalidations".',
-  'Each finding object must contain exactly these fields: "file", "startLine", "line", "endLine", "severity", "category", "title", "message", and "suggestion".',
+  'Each finding object must contain exactly these fields: "file", "startLine", "line", "endLine", "severity", "title", "message", and "suggestion".',
   'Each revalidation object must contain exactly these fields: "targetId", "fingerprint", "verdict", "confidence", "evidence", and "rationale".',
   'Each revalidation evidence object must contain exactly these fields: "path", "startLine", "endLine", and "reason".',
   "Return ONLY one valid JSON object.",
@@ -134498,7 +134496,6 @@ var REVIEW_OUTPUT_CONTRACT = [
   'If there are no findings and no lifecycle targets to revalidate, return exactly {"findings":[],"revalidations":[]}.',
   "Do not invent example findings or revalidations, and never copy schema descriptions or field names as field values.",
   'The "findings" array may be empty. "severity" must be one of "critical", "major", or "minor".',
-  'Set "category" to "security" for findings with a concrete security impact and to "correctness" for other findings.',
   'The "revalidations" array may be empty. Include entries only for targetId values listed in the deterministic prompt.',
   'When a finding covers a changed block, set "startLine" and "endLine" to its RIGHT-side range and keep "line" equal to "endLine". For a single line, use null for both range fields.',
   'The "suggestion" field is required; use null unless there is an exact safe replacement.'
@@ -141842,12 +141839,9 @@ var PromptBuilder = class {
       "Briefly state the causal base-to-head change and reachable failure path in each finding message.",
       ""
     );
-    pushLegacy(
-      'Set category to "security" for findings with a concrete security impact and to "correctness" for other findings.'
-    );
     if (skipSuggestions) {
       pushLegacy(
-        'Return JSON object: {"findings":[{file, startLine, line, endLine, severity, category, title, message}],"revalidations":[{targetId, fingerprint, verdict, confidence, evidence, rationale}]}',
+        'Return JSON object: {"findings":[{file, startLine, line, endLine, severity, title, message}],"revalidations":[{targetId, fingerprint, verdict, confidence, evidence, rationale}]}',
         ...jsonOnlyOutputRules,
         "Use startLine/endLine for a changed block when useful; keep line equal to endLine. Use null for startLine/endLine on single-line findings.",
         'If no existing findings are provided for revalidation, return "revalidations": [].',
@@ -141855,7 +141849,7 @@ var PromptBuilder = class {
       );
     } else {
       pushLegacy(
-        'Return JSON object: {"findings":[{file, startLine, line, endLine, severity, category, title, message, suggestion}],"revalidations":[{targetId, fingerprint, verdict, confidence, evidence, rationale}]}',
+        'Return JSON object: {"findings":[{file, startLine, line, endLine, severity, title, message, suggestion}],"revalidations":[{targetId, fingerprint, verdict, confidence, evidence, rationale}]}',
         ...jsonOnlyOutputRules,
         "Use startLine/endLine for a changed block when useful; keep line equal to endLine. Use null for startLine/endLine on single-line findings.",
         'If no existing findings are provided for revalidation, return "revalidations": [].',
@@ -141866,7 +141860,7 @@ var PromptBuilder = class {
         "  - NOT fixable: architectural issues, design suggestions, unclear requirements",
         '  - "suggestion" must be EXACT replacement code for the problematic line(s)',
         "  - Include ONLY the fixed code, no explanations or comments",
-        '  - Example: {"file": "x.ts", "startLine": null, "line": 10, "endLine": null, "severity": "major", "category": "correctness",',
+        '  - Example: {"file": "x.ts", "startLine": null, "line": 10, "endLine": null, "severity": "major",',
         '             "title": "Null reference", "message": "...",',
         '             "suggestion": "const user = users?.find(u => u.id === id) ?? null;"}',
         ""
@@ -142799,6 +142793,129 @@ var LLMExecutor = class {
   }
 };
 
+// src/review-projection/domain/review-risk.ts
+var riskLabels = {
+  1: "Minimal",
+  2: "Low",
+  3: "Moderate",
+  4: "High",
+  5: "Critical",
+  unknown: "Insufficient evidence"
+};
+function securityRiskEvidence(finding) {
+  const retained = finding[findingSecurityRiskEvidence];
+  if (retained) return retained;
+  return finding.provider === "security" || typeof finding.category === "string" && finding.category.trim().toLowerCase() === "security" ? finding : void 0;
+}
+function riskChangeFromPr(pr2) {
+  return {
+    headSha: pr2.headSha,
+    files: pr2.files.length,
+    lines: pr2.files.reduce(
+      (total, file) => total + file.additions + file.deletions,
+      0
+    ),
+    paths: pr2.files.flatMap(
+      (file) => file.previousFilename ? [file.filename, file.previousFilename] : [file.filename]
+    ),
+    complete: pr2.loadCompleteness?.status !== "truncated" /* Truncated */
+  };
+}
+var sensitiveAreas = [
+  {
+    description: "credentials or secrets",
+    points: 2,
+    pattern: /\b(?:secrets?|credentials?|npmrc|pypirc|netrc|htpasswd|id rsa|id ed25519|kubeconfig)\b|(?:^|\/)\.env(?:[./]|$)|\.(?:pem|key|p12|pfx|jks|keystore|asc|gpg)$/
+  },
+  {
+    description: "authentication or authorization",
+    points: 2,
+    pattern: /\b(?:auth|authn|authz|authentication|authorization|oauth2?|oidc|saml|sso|login|signin|sessions?|jwt|rbac|acl|permissions?|passport)\b/
+  },
+  {
+    description: "payments",
+    points: 2,
+    pattern: /\b(?:payments?|billing|checkout|invoices?|stripe|paypal|braintree|refunds?)\b/
+  },
+  {
+    description: "database migrations",
+    points: 2,
+    pattern: /(?:^|\/)(?:migrations?|migrate|alembic|flyway|liquibase)\/|(?:^|\/)schema\.prisma$/
+  },
+  {
+    description: "CI configuration",
+    points: 1,
+    pattern: /^(?:\.github\/(?:workflows|actions)|\.gitlab\/ci|\.circleci|\.buildkite)\/|(?:^|\/)(?:\.gitlab ci\.ya?ml|jenkinsfile|azure pipelines\.ya?ml|bitbucket pipelines\.yml|\.travis\.yml|cloudbuild\.ya?ml)$/
+  },
+  {
+    description: "dependency lockfiles",
+    points: 1,
+    pattern: /(?:^|\/)(?:package lock\.json|npm shrinkwrap\.json|pnpm lock\.yaml|(?:yarn|bun|deno|cargo|gemfile|poetry|uv|gradle|flake|mix)\.lock|bun\.lockb|pipfile\.lock|pdm\.lock|composer\.lock|go\.sum|pubspec\.lock|podfile\.lock|package\.resolved|packages\.lock\.json|gradle\.lockfile)$/
+  }
+];
+function describeCount(count2, type2) {
+  return `${count2} ${type2} finding${count2 === 1 ? "" : "s"}`;
+}
+function assessReviewerRisk(input) {
+  const { change, counts, prior } = input;
+  const measurable = input.complete && !!change?.complete && Number.isSafeInteger(change.lines) && change.lines >= 0;
+  const factors = [
+    {
+      points: counts.critical > 0 ? 8 : 0,
+      reason: describeCount(counts.critical, "critical")
+    },
+    {
+      points: Math.min(counts.major * 3, 6),
+      reason: describeCount(counts.major, "major")
+    },
+    {
+      points: Math.min(counts.minor, 2),
+      reason: describeCount(counts.minor, "minor")
+    },
+    {
+      points: prior?.confirmedOpen ? 2 : 0,
+      reason: "previous findings still open"
+    },
+    {
+      points: prior?.unverified ? 1 : 0,
+      reason: "previous findings not verified as fixed"
+    }
+  ];
+  if (measurable && change) {
+    const normalizedPaths = change.paths.map(
+      (path40) => path40.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ").toLowerCase()
+    );
+    const areas = sensitiveAreas.filter(
+      (area) => normalizedPaths.some((path40) => area.pattern.test(path40))
+    );
+    const sizePoints = change.lines >= 1e3 ? 2 : change.lines >= 300 || change.files >= 25 ? 1 : 0;
+    factors.push(
+      {
+        points: Math.min(
+          areas.reduce((total, area) => total + area.points, 0),
+          3
+        ),
+        reason: `touches ${areas.map((area) => area.description).join(", ")}`
+      },
+      {
+        points: sizePoints,
+        reason: `${change.lines} changed lines in ${change.files} files`
+      }
+    );
+  }
+  const points = factors.reduce((total, factor) => total + factor.points, 0);
+  const security = input.currentSecuritySeverities.includes("critical") ? 5 : input.currentSecuritySeverities.includes("major") ? 4 : input.currentSecuritySeverities.includes("minor") ? 3 : "unknown";
+  const merge4 = counts.critical > 0 ? 5 : measurable ? points === 0 ? 1 : points <= 2 ? 2 : points <= 4 ? 3 : points <= 7 ? 4 : 5 : "unknown";
+  const mergeReasons = factors.filter((factor) => factor.points > 0).sort((left, right) => right.points - left.points).slice(0, 3).map((factor) => factor.reason);
+  if (merge4 === "unknown")
+    mergeReasons.unshift("review or diff coverage is incomplete");
+  else if (!measurable)
+    mergeReasons.push("remaining review or diff coverage is incomplete");
+  else if (mergeReasons.length === 0)
+    mergeReasons.push("no blocking findings or elevated change signals");
+  return { merge: merge4, security, mergeReasons };
+}
+
 // src/utils/provider-votes.ts
 var INSTANCE_SUFFIX = /#\d+$/;
 function stripProviderInstanceSuffix(value) {
@@ -142928,8 +143045,12 @@ function mergeFindings(existing, incoming) {
   ]);
   const betterMessage = chooseBetterText(existing.message, incoming.message);
   const betterTitle = chooseBetterTitle(existing.title, incoming.title);
+  const existingSecurity = securityRiskEvidence(existing);
+  const incomingSecurity = securityRiskEvidence(incoming);
+  const securityEvidence = incomingSecurity && (!existingSecurity || SEVERITY_RANK[incomingSecurity.severity] > SEVERITY_RANK[existingSecurity.severity]) ? incomingSecurity : existingSecurity;
   return {
     ...existing,
+    ...securityEvidence ? { [findingSecurityRiskEvidence]: securityEvidence } : {},
     ...existing.sourceFindingIds || incoming.sourceFindingIds ? {
       sourceFindingIds: Array.from(
         /* @__PURE__ */ new Set([
@@ -145147,124 +145268,6 @@ function renderReviewRiskImage(baseUrl2, merge4, security) {
   }
 }
 
-// src/review-projection/domain/review-risk.ts
-var riskLabels = {
-  1: "Minimal",
-  2: "Low",
-  3: "Moderate",
-  4: "High",
-  5: "Critical",
-  unknown: "Insufficient evidence"
-};
-function riskChangeFromPr(pr2) {
-  return {
-    headSha: pr2.headSha,
-    files: pr2.files.length,
-    lines: pr2.files.reduce(
-      (total, file) => total + file.additions + file.deletions,
-      0
-    ),
-    paths: pr2.files.flatMap(
-      (file) => file.previousFilename ? [file.filename, file.previousFilename] : [file.filename]
-    ),
-    complete: pr2.loadCompleteness?.status !== "truncated" /* Truncated */
-  };
-}
-var sensitiveAreas = [
-  {
-    description: "credentials or secrets",
-    points: 2,
-    pattern: /\b(?:secrets?|credentials?|npmrc|pypirc|netrc|htpasswd|id rsa|id ed25519|kubeconfig)\b|(?:^|\/)\.env(?:[./]|$)|\.(?:pem|key|p12|pfx|jks|keystore|asc|gpg)$/
-  },
-  {
-    description: "authentication or authorization",
-    points: 2,
-    pattern: /\b(?:auth|authn|authz|authentication|authorization|oauth2?|oidc|saml|sso|login|signin|sessions?|jwt|rbac|acl|permissions?|passport)\b/
-  },
-  {
-    description: "payments",
-    points: 2,
-    pattern: /\b(?:payments?|billing|checkout|invoices?|stripe|paypal|braintree|refunds?)\b/
-  },
-  {
-    description: "database migrations",
-    points: 2,
-    pattern: /(?:^|\/)(?:migrations?|migrate|alembic|flyway|liquibase)\/|(?:^|\/)schema\.prisma$/
-  },
-  {
-    description: "CI configuration",
-    points: 1,
-    pattern: /^(?:\.github\/(?:workflows|actions)|\.gitlab\/ci|\.circleci|\.buildkite)\/|(?:^|\/)(?:\.gitlab ci\.ya?ml|jenkinsfile|azure pipelines\.ya?ml|bitbucket pipelines\.yml|\.travis\.yml|cloudbuild\.ya?ml)$/
-  },
-  {
-    description: "dependency lockfiles",
-    points: 1,
-    pattern: /(?:^|\/)(?:package lock\.json|npm shrinkwrap\.json|pnpm lock\.yaml|(?:yarn|bun|deno|cargo|gemfile|poetry|uv|gradle|flake|mix)\.lock|bun\.lockb|pipfile\.lock|pdm\.lock|composer\.lock|go\.sum|pubspec\.lock|podfile\.lock|package\.resolved|packages\.lock\.json|gradle\.lockfile)$/
-  }
-];
-function describeCount(count2, type2) {
-  return `${count2} ${type2} finding${count2 === 1 ? "" : "s"}`;
-}
-function assessReviewerRisk(input) {
-  const { change, counts, prior } = input;
-  const measurable = input.complete && !!change?.complete && Number.isSafeInteger(change.lines) && change.lines >= 0;
-  const factors = [
-    {
-      points: counts.critical > 0 ? 8 : 0,
-      reason: describeCount(counts.critical, "critical")
-    },
-    {
-      points: Math.min(counts.major * 3, 6),
-      reason: describeCount(counts.major, "major")
-    },
-    {
-      points: Math.min(counts.minor, 2),
-      reason: describeCount(counts.minor, "minor")
-    },
-    {
-      points: prior?.confirmedOpen ? 2 : 0,
-      reason: "previous findings still open"
-    },
-    {
-      points: prior?.unverified ? 1 : 0,
-      reason: "previous findings not verified as fixed"
-    }
-  ];
-  if (measurable && change) {
-    const normalizedPaths = change.paths.map(
-      (path40) => path40.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ").toLowerCase()
-    );
-    const areas = sensitiveAreas.filter(
-      (area) => normalizedPaths.some((path40) => area.pattern.test(path40))
-    );
-    const sizePoints = change.lines >= 1e3 ? 2 : change.lines >= 300 || change.files >= 25 ? 1 : 0;
-    factors.push(
-      {
-        points: Math.min(
-          areas.reduce((total, area) => total + area.points, 0),
-          3
-        ),
-        reason: `touches ${areas.map((area) => area.description).join(", ")}`
-      },
-      {
-        points: sizePoints,
-        reason: `${change.lines} changed lines in ${change.files} files`
-      }
-    );
-  }
-  const points = factors.reduce((total, factor) => total + factor.points, 0);
-  const security = input.currentSecuritySeverities.includes("critical") ? 5 : input.currentSecuritySeverities.includes("major") ? 4 : input.currentSecuritySeverities.includes("minor") ? 3 : "unknown";
-  const merge4 = counts.critical > 0 ? 5 : measurable ? points === 0 ? 1 : points <= 2 ? 2 : points <= 4 ? 3 : points <= 7 ? 4 : 5 : "unknown";
-  const mergeReasons = factors.filter((factor) => factor.points > 0).sort((left, right) => right.points - left.points).slice(0, 3).map((factor) => factor.reason);
-  if (merge4 === "unknown")
-    mergeReasons.unshift("review or diff coverage is incomplete");
-  else if (!measurable)
-    mergeReasons.push("remaining review or diff coverage is incomplete");
-  else if (mergeReasons.length === 0)
-    mergeReasons.push("no blocking findings or elevated change signals");
-  return { merge: merge4, security, mergeReasons };
-}
-
 // src/utils/suggestion-formatter.ts
 function countMaxConsecutiveBackticks(str2) {
   const backtickSequences = str2.match(/`+/g);
@@ -146262,9 +146265,9 @@ function renderReviewerRisk(input, incomplete, counts) {
   const headSha = input.reviewInfo?.headSha ?? input.source?.headSha;
   if (headSha && change.headSha !== headSha) return "";
   const currentPaths = new Set(change.paths);
-  const securityFindings = (input.currentRiskFindings ?? []).filter(
-    (finding) => finding.category?.trim().toLowerCase() === "security" && currentPaths.has(finding.file) && Number.isSafeInteger(finding.line) && finding.line > 0
-  ).map(toReviewerSummaryFinding);
+  const securityFindings = (input.currentRiskFindings ?? []).map(securityRiskEvidence).filter(
+    (finding) => finding !== void 0 && currentPaths.has(finding.file) && Number.isSafeInteger(finding.line) && finding.line >= 0
+  );
   const assessment = assessReviewerRisk({
     change,
     complete: !incomplete && input.coverage?.complete === true && !input.coverage.files?.some((file) => file.status !== "full"),
@@ -146287,7 +146290,11 @@ function renderReviewerRisk(input, incomplete, counts) {
     "",
     `**Merge risk:** ${assessment.mergeReasons.join("; ")}.`,
     "",
-    securityFindings.length ? "**Security risk:** based on security findings from this revision." : "**Security risk:** the review did not establish enough security-specific evidence to assign a level.",
+    securityFindings.length ? "**Security risk:** highest severity among security findings reported for this revision. Other findings may lack security classification." : "**Security risk:** the review did not establish enough security-specific evidence to assign a level.",
+    ...input.measurements?.cacheHit ? [
+      "",
+      "This replay uses a completed snapshot without the original risk coverage or contributor evidence."
+    ] : [],
     ...securityFindings.sort(compareSummaryFindings).slice(0, 3).map(
       (finding) => compactFindingLine(
         finding,
@@ -149314,7 +149321,6 @@ function detectSecrets(file) {
           file: file.filename,
           line: line2,
           severity: "critical",
-          category: "security",
           title: pattern.title,
           message: pattern.message,
           provider: "security",
@@ -241854,6 +241860,7 @@ var BuildCurrentReviewProjection = class {
       providerFailure: command.providerFailure,
       ...command.reviewerModels ? { reviewerModels: command.reviewerModels } : {},
       occurrences,
+      sourceFindings: command.currentFindings,
       lifecycle: { targets: inventory.targets, facts: lifecycleFacts },
       revisionFiles: command.revisionFiles,
       limits: this.limits
@@ -242754,10 +242761,14 @@ var LegacyReviewProjectionPolicyAdapter = class {
       metrics: review.metrics
     });
     const verification = query.reviewPresentation?.verification;
+    const currentContributorIds = new Set(
+      currentOccurrences.flatMap((occurrence) => occurrence.sourceFindingIds)
+    );
+    const currentRiskFindings = (query.sourceFindings ?? []).filter((finding) => currentContributorIds.has(finding.sourceFindingId)).map(toLegacyFinding);
     let summaryBody = limitReviewerPostedMarkdown(
       renderReviewerSummaryMarkdown({
         ...this.summaryOptions,
-        currentRiskFindings: [...legacyFindings.values()],
+        currentRiskFindings,
         ...this.summaryOptions.source ? {
           source: {
             ...this.summaryOptions.source,

@@ -1,4 +1,11 @@
-import { PRContext, PullRequestLoadStatus, Severity } from '../../types';
+import {
+  type Finding,
+  type FindingSecurityRiskEvidence,
+  type PRContext,
+  PullRequestLoadStatus,
+  type Severity,
+  findingSecurityRiskEvidence,
+} from '../../types';
 
 export type RiskLevel = 1 | 2 | 3 | 4 | 5 | 'unknown';
 
@@ -18,6 +25,18 @@ export type RiskChange = {
   readonly paths: readonly string[];
   readonly complete: boolean;
 };
+
+export function securityRiskEvidence(
+  finding: Finding
+): FindingSecurityRiskEvidence | undefined {
+  const retained = finding[findingSecurityRiskEvidence];
+  if (retained) return retained;
+  return finding.provider === 'security' ||
+    (typeof finding.category === 'string' &&
+      finding.category.trim().toLowerCase() === 'security')
+    ? finding
+    : undefined;
+}
 
 export function riskChangeFromPr(pr: PRContext): RiskChange {
   return {

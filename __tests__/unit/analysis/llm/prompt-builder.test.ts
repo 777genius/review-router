@@ -33,7 +33,7 @@ describe('PromptBuilder', () => {
 
       expect(prompt).toContain('suggestion');
       expect(prompt).toContain(
-        'Return JSON object: {"findings":[{file, startLine, line, endLine, severity, category, title, message, suggestion}]'
+        'Return JSON object: {"findings":[{file, startLine, line, endLine, severity, title, message, suggestion}]'
       );
     });
 
@@ -295,7 +295,7 @@ describe('PromptBuilder', () => {
       expect(prompt).not.toContain('SUGGESTION FIELD');
       // Should have original schema without suggestion
       expect(prompt).toContain(
-        'Return JSON object: {"findings":[{file, startLine, line, endLine, severity, category, title, message}]'
+        'Return JSON object: {"findings":[{file, startLine, line, endLine, severity, title, message}]'
       );
     });
   });

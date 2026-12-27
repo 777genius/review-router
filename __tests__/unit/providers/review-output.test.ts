@@ -15,7 +15,6 @@ describe('review-output parsing', () => {
             line: 10,
             endLine: null,
             severity: 'major',
-            category: 'security',
             title: 'Bug',
             message: 'Breaks at runtime',
             suggestion: null,
@@ -43,7 +42,6 @@ describe('review-output parsing', () => {
     );
 
     expect(parsed.findings).toHaveLength(1);
-    expect(parsed.findings[0].category).toBe('security');
     expect(parsed.revalidations).toEqual([
       expect.objectContaining({
         targetId: 'rrt_123',

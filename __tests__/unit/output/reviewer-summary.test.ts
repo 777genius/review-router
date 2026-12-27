@@ -1,3 +1,4 @@
+import { Deduplicator } from '../../../src/analysis/deduplicator';
 import {
   limitReviewerPostedMarkdown,
   markReviewSummaryIncomplete,
@@ -142,6 +143,61 @@ describe('reviewer summary markdown', () => {
         currentRiskFindings: [{ ...finding, file: 'src/previous.ts' }],
       })
     ).toContain('security=unknown');
+  });
+
+  it('uses the security contributor severity regardless of aggregate finding order', () => {
+    const correctness = {
+      severity: 'critical' as const,
+      file: 'src/component.ts',
+      title: 'Missing tenant check',
+      message: 'Lookup needs a tenant filter.',
+      line: 12,
+    };
+    const security = {
+      ...correctness,
+      severity: 'minor' as const,
+      category: ' Security ',
+    };
+    for (const input of [
+      [correctness, security],
+      [security, correctness],
+    ]) {
+      const findings = new Deduplicator().dedupe(input);
+      expect(findings).toHaveLength(1);
+      expect(findings[0].severity).toBe('critical');
+      expect(
+        renderReviewerSummaryMarkdown({
+          ...cleanRiskInput,
+          currentRiskFindings: findings,
+        })
+      ).toContain('security=3');
+    }
+  });
+
+  it('includes accepted file-level security evidence without claiming an inline anchor', () => {
+    const markdown = renderReviewerSummaryMarkdown({
+      ...cleanRiskInput,
+      source: {
+        repositoryHtmlUrl: 'https://github.com/example/repo',
+        headSha,
+        availablePaths: ['src/component.ts'],
+      },
+      currentRiskFindings: [
+        {
+          file: 'src/component.ts',
+          title: 'File-level security concern',
+          message: 'The changed module exposes a private setting.',
+          line: 0,
+          category: 'security',
+          severity: 'critical',
+        },
+      ],
+    });
+    expect(markdown).toContain('security=5');
+    expect(markdown).toContain(
+      `https://github.com/example/repo/blob/${headSha}/src/component.ts)`
+    );
+    expect(markdown).not.toContain('src/component.ts#L');
   });
 
   it('maps dashboard language names onto summary locales', () => {

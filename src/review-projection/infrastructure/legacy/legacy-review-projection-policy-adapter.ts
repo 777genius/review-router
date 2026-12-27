@@ -413,10 +413,16 @@ export class LegacyReviewProjectionPolicyAdapter
       metrics: review.metrics,
     });
     const verification = query.reviewPresentation?.verification;
+    const currentContributorIds = new Set(
+      currentOccurrences.flatMap((occurrence) => occurrence.sourceFindingIds)
+    );
+    const currentRiskFindings = (query.sourceFindings ?? [])
+      .filter((finding) => currentContributorIds.has(finding.sourceFindingId))
+      .map(toLegacyFinding);
     let summaryBody = limitReviewerPostedMarkdown(
       renderReviewerSummaryMarkdown({
         ...this.summaryOptions,
-        currentRiskFindings: [...legacyFindings.values()],
+        currentRiskFindings,
         ...(this.summaryOptions.source
           ? {
               source: {

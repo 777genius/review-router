@@ -74,13 +74,17 @@ Available but still experimental:
 - **Progress comment:** shows live progress until the PR has a ReviewRouter result; clean first runs become an all-clear summary.
 - **PR summary:** posts a fresh summary only when there are findings or lifecycle attention; clean reruns stay quiet after a result exists.
 - **PR description summary:** adds a generated `Summary`, selected files list, and walkthrough block while preserving author text above it.
+- **Merge risk and Security risk:** hosted review summaries include two independent
+  indicators for the reviewed commit, from 1 (Minimal) to 5 (Critical). Merge
+  risk reflects the change and review context. Security risk reflects categorized security findings. The summary
+  shows “Insufficient evidence” when the available evidence cannot support a
+  level, and keeps the assessment readable as text.
 - **Merge gating:** fail the check for critical or major findings when configured.
 - **Human override:** reply `/rr skip` to a ReviewRouter inline comment to dismiss that finding after a maintainer confirms it is not actionable.
 - **Focused finding commands:** `/rr fixed` rechecks a finding against current source, and `/rr suggest fix` proposes one manually applied GitHub suggestion when the qualified managed Gateway is available. Neither auto-edits code or closes threads; see [PR comment commands](#pr-comment-commands).
 - **AI discussion replies:** with Codex auth modes, ordinary replies to ReviewRouter findings can get an AI explanation. If the model agrees a finding is likely a false positive, it suggests `/rr skip`; it does not unblock CI by itself.
 - **Large diff compaction:** compact very large, generated, lockfile, and migration diffs so they do not dominate the prompt.
 - **Review scope report:** the summary shows full-diff, compacted, metadata-only, and skipped file counts so large PRs are auditable.
-- **Risk indicators:** merge risk and security risk appear in the review summary for the reviewed commit. Levels run from 1 (Minimal) to 5 (Critical). The summary explains the signals and shows insufficient evidence when an assessment cannot be supported.
 - **Review thread lifecycle:** old unresolved ReviewRouter threads can be revalidated and auto-resolved only after strict provider quorum and GitHub safety guards. See [docs/review-thread-lifecycle.md](./docs/review-thread-lifecycle.md).
 - **Secret handling:** fork PRs are skipped by default, Codex runs with a sanitized child-process environment, and workflows avoid printing secret values.
 
@@ -336,7 +340,7 @@ This token is not used to post comments. Review comments and summaries still use
 - Agentic context is read-only. Codex may inspect related files, but should not install dependencies, run tests, run builds, access network resources, or write files.
 - Large generated files, lockfiles, and migrations are compacted to protect prompt budget. This is intentional, but it means those files may receive less detailed review.
 
-Hosted review comments include the English review image automatically; no repository Actions variable is required. Full findings and links remain available in Markdown if the image cannot load.
+Hosted GitHub review comments include the English review banner and risk indicators when available. The risk levels, full findings, and links remain readable in Markdown if the image cannot load.
 
 ## Comment Deduplication
 

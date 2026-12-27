@@ -78,9 +78,8 @@ describe('production review projection coverage', () => {
     expect(completeSummary).toContain(
       'https://reviewrouter.org/review-banner/v1.svg?'
     );
-    expect(completeSummary).toContain(
-      '/review-risk/v1.svg?merge=1&security=unknown&layout=wide'
-    );
+    expect(completeSummary).toContain('merge=1&amp;security=unknown');
+    expect(completeSummary.match(/<img /g)).toHaveLength(1);
     const partial = await builder.build({
       acceptedEvidence: [evidence[0]],
       exhaustedWorkSlotIds: ['second'],
@@ -94,9 +93,7 @@ describe('production review projection coverage', () => {
     expect(
       JSON.parse(partial.projectionEnvelopeCanonicalJson).publishing.summary
         .body
-    ).toContain(
-      '/review-risk/v1.svg?merge=unknown&security=unknown&layout=wide'
-    );
+    ).toContain('merge=unknown&amp;security=unknown');
     await expect(
       builder.build({
         acceptedEvidence: [

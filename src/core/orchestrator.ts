@@ -15,6 +15,7 @@ import { PullRequestLoader } from '../github/pr-loader';
 import { CommentPoster } from '../github/comment-poster';
 import { MarkdownFormatter } from '../output/formatter';
 import { MarkdownFormatterV2 } from '../output/formatter-v2';
+import { riskChangeFromPr } from '../review-projection/domain/review-risk';
 import { reviewerSummarySourceFromPr } from '../output/reviewer-summary';
 import { MermaidGenerator } from '../output/mermaid';
 import { FeedbackFilter, ReviewCommentState } from '../github/feedback';
@@ -231,6 +232,7 @@ export class ReviewOrchestrator {
    * Tests verify that pr.files array is not modified by this function.
    */
   async executeReview(pr: PRContext): Promise<Review> {
+    const riskChange = riskChangeFromPr(pr);
     const { config } = this.components;
     this.tokenTelemetryTotals = {
       promptTokens: 0,
@@ -297,7 +299,9 @@ export class ReviewOrchestrator {
               mode: 'full',
             }
           );
-          const markdown = this.components.formatter.format(trivialReview);
+          const markdown = this.components.formatter.format(trivialReview, {
+            riskChange,
+          });
           await this.components.commentPoster.postSummary(
             pr.number,
             markdown,
@@ -471,7 +475,9 @@ export class ReviewOrchestrator {
           reusedReview,
           configuredLifecycleMode
         );
-        const reusedMarkdown = this.components.formatter.format(reusedReview);
+        const reusedMarkdown = this.components.formatter.format(reusedReview, {
+          riskChange,
+        });
         if (progressTracker) {
           await progressTracker.replaceWith(
             this.markReviewRouterSummary(reusedMarkdown)
@@ -1672,7 +1678,10 @@ export class ReviewOrchestrator {
         review.threadLifecycle = lifecycle;
       }
 
-      const markdown = this.components.formatter.format(review);
+      const markdown = this.components.formatter.format(review, {
+        riskChange,
+        currentRiskFindings: freshCurrentFindings,
+      });
       await this.updatePullRequestDescription(pr);
 
       // Detect and record suggestion acceptances (positive feedback)

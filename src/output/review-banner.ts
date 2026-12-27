@@ -1,3 +1,4 @@
+import type { RiskLevel } from '../review-projection/domain/review-risk';
 import type { ReviewPresentation } from '../review-projection/domain/review-presentation';
 
 /** Stateless, non-identifying image query; failure is always text-only. */
@@ -42,16 +43,8 @@ export function renderReviewBanner(
   )
     return '';
   try {
-    const base = new URL(baseUrl);
-    if (
-      base.protocol !== 'https:' ||
-      base.username ||
-      base.password ||
-      base.search ||
-      base.hash ||
-      base.pathname !== '/'
-    )
-      return '';
+    const base = reviewImageOrigin(baseUrl);
+    if (!base) return '';
     const url = new URL('/review-banner/v1.svg', base);
     url.search = new URLSearchParams({
       state: presentation.state,
@@ -114,4 +107,40 @@ export function reviewPresentationHeading(
         : `## ${detail}`;
   }
   return '';
+}
+
+function reviewImageOrigin(baseUrl: string): URL | undefined {
+  const base = new URL(baseUrl);
+  if (
+    base.protocol === 'https:' &&
+    !base.username &&
+    !base.password &&
+    !base.search &&
+    !base.hash &&
+    base.pathname === '/'
+  )
+    return base;
+  return undefined;
+}
+
+/** SVG carries only levels. Adjacent Markdown remains usable anywhere images are blocked. */
+export function renderReviewRiskImage(
+  baseUrl: string | undefined,
+  merge: RiskLevel,
+  security: RiskLevel
+): string {
+  if (!baseUrl) return '';
+  try {
+    const base = reviewImageOrigin(baseUrl);
+    if (!base) return '';
+    const url = new URL('/review-risk/v1.svg', base);
+    url.search = new URLSearchParams({
+      merge: String(merge),
+      security: String(security),
+      layout: 'wide',
+    }).toString();
+    return `![Merge and security risk indicators](${url})`;
+  } catch {
+    return '';
+  }
 }

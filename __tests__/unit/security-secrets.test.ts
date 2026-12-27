@@ -16,6 +16,7 @@ describe('detectSecrets', () => {
     expect(findings).toHaveLength(1);
     expect(findings[0].line).toBe(2);
     expect(findings[0].provider).toBe('security');
+    expect(findings[0].category).toBe('security');
     expect(findings[0].providers).toEqual(['security']);
   });
 });

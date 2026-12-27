@@ -17,6 +17,7 @@ export function buildReviewFindingsSchema(): unknown {
             'line',
             'endLine',
             'severity',
+            'category',
             'title',
             'message',
             'suggestion',
@@ -30,6 +31,7 @@ export function buildReviewFindingsSchema(): unknown {
               type: 'string',
               enum: ['critical', 'major', 'minor'],
             },
+            category: { type: 'string', enum: ['security', 'correctness'] },
             title: { type: 'string' },
             message: { type: 'string' },
             suggestion: { type: ['string', 'null'] },
@@ -159,6 +161,10 @@ export function parseReviewOutputStrict(
     ) {
       finding.startLine = startLine;
       finding.endLine = endLine;
+    }
+
+    if (raw.category === 'security' || raw.category === 'correctness') {
+      finding.category = raw.category;
     }
 
     if (typeof raw.suggestion === 'string' && raw.suggestion.trim()) {

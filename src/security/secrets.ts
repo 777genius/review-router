@@ -150,6 +150,7 @@ export function detectSecrets(file: FileChange): Finding[] {
           file: file.filename,
           line,
           severity: 'critical',
+          category: 'security',
           title: pattern.title,
           message: pattern.message,
           provider: 'security',

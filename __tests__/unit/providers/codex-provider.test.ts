@@ -682,6 +682,7 @@ describe('CodexProvider', () => {
       line: 1,
       endLine: null,
       severity: 'major',
+      category: 'correctness',
       title: 'Crash',
       message: 'Evidence',
       suggestion: null,

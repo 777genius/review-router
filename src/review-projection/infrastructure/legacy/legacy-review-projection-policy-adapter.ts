@@ -416,6 +416,7 @@ export class LegacyReviewProjectionPolicyAdapter
     let summaryBody = limitReviewerPostedMarkdown(
       renderReviewerSummaryMarkdown({
         ...this.summaryOptions,
+        currentRiskFindings: [...legacyFindings.values()],
         ...(this.summaryOptions.source
           ? {
               source: {

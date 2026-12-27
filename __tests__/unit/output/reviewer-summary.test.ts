@@ -26,6 +26,109 @@ describe('reviewer summary markdown', () => {
     providersSuccess: 1,
   };
 
+  const headSha = 'a'.repeat(40);
+  const riskChange = {
+    headSha,
+    paths: ['src/component.ts'],
+    files: 1,
+    lines: 8,
+    complete: true,
+  };
+  const coverage = {
+    complete: true,
+    totalFiles: 1,
+    reviewedFiles: 1,
+    unreviewedFiles: 0,
+    mode: 'full',
+    limitations: [],
+  };
+  const cleanRiskInput = {
+    language: 'English',
+    findings: [],
+    metrics: { ...metrics, totalFindings: 0, major: 0 },
+    coverage,
+    riskChange,
+    bannerBaseUrl: 'https://reviewrouter.example',
+  };
+
+  it('publishes two commit-bound indicators and keeps an unassessed security risk unknown', () => {
+    const markdown = renderReviewerSummaryMarkdown(cleanRiskInput);
+    expect(markdown).toContain(
+      '/review-risk/v1.svg?merge=1&security=unknown&layout=wide'
+    );
+    expect(markdown).toContain('**Merge risk:** Minimal · level 1 of 5');
+    expect(markdown).toContain('**Security risk:** Insufficient evidence');
+    expect(markdown).toContain(
+      'Reviewed commit: `' + headSha.slice(0, 12) + '`'
+    );
+    expect(
+      renderReviewerSummaryMarkdown({
+        ...cleanRiskInput,
+        bannerBaseUrl: 'http://untrusted.example',
+      })
+    ).toContain('**Merge risk:** Minimal · level 1 of 5');
+    expect(
+      renderReviewerSummaryMarkdown({
+        ...cleanRiskInput,
+        reviewInfo: { headSha: 'b'.repeat(40) },
+      })
+    ).not.toContain('/review-risk/v1.svg');
+  });
+
+  it('does not derive a reassuring level from partial review or diff coverage', () => {
+    const partialReviews = [
+      { ...cleanRiskInput, coverage: { ...coverage, complete: false } },
+      { ...cleanRiskInput, riskChange: { ...riskChange, complete: false } },
+    ];
+    for (const input of partialReviews) {
+      const markdown = renderReviewerSummaryMarkdown(input);
+      expect(markdown).toContain('merge=unknown&security=unknown');
+      expect(markdown).toContain('review or diff coverage is incomplete');
+    }
+
+    const markedIncomplete = markReviewSummaryIncomplete({
+      summary: renderReviewerSummaryMarkdown(cleanRiskInput),
+      language: 'English',
+      preliminaryFindingCount: 0,
+    });
+    expect(markedIncomplete).toContain('**Merge risk:** Insufficient evidence');
+    expect(markedIncomplete).not.toContain('merge=1');
+  });
+
+  it('explains explicit security evidence at its location on the reviewed commit', () => {
+    const finding = {
+      severity: 'major' as const,
+      category: 'security',
+      file: 'src/component.ts',
+      title: 'Missing tenant check',
+      message: 'Lookup needs a tenant filter.',
+      line: 12,
+    };
+    const input = {
+      ...cleanRiskInput,
+      metrics,
+      findings: [finding],
+      source: {
+        repositoryHtmlUrl: 'https://github.com/example/repo',
+        headSha,
+        availablePaths: [finding.file],
+      },
+      currentRiskFindings: [finding],
+    };
+    const markdown = renderReviewerSummaryMarkdown(input);
+    expect(markdown).toContain('merge=3&security=4');
+    expect(markdown).toContain('**Security risk:** High · level 4 of 5');
+    expect(markdown.split('<summary>Why these levels?</summary>')[1]).toContain(
+      `https://github.com/example/repo/blob/${headSha}/src/component.ts#L12`
+    );
+    expect(
+      renderReviewerSummaryMarkdown({
+        ...input,
+        currentRiskFindings: [{ ...finding, file: 'src/previous.ts' }],
+      })
+    ).toContain('security=unknown');
+  });
+
   it('maps dashboard language names onto summary locales', () => {
     expect(resolveReviewerSummaryLocale(undefined)).toBe('en');
     expect(resolveReviewerSummaryLocale('English')).toBe('en');

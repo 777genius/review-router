@@ -1247,6 +1247,125 @@ describe('repeated review of open threads', () => {
     ],
   });
 
+  const invoice =
+    'The newly added total calculation adds the quantity to the unit price, so it returns incorrect invoice totals (for example, 500 cents × 2 yields 502 rather than 1000). Multiply the unit price by the validated quantity instead.';
+  const repeatedInvoice =
+    'The newly added total calculation adds the quantity to the unit price, so ordinary invoices are incorrect (for example, 500 cents × 2 returns 502 instead of 1000). Compute the unit price multiplied by the quantity.';
+  const invoiceLocation = { filePath: 'invoice.py', line: 5, category: 'bug' };
+  const previousInvoice = hint({
+    ...invoiceLocation,
+    lineageId: lineage('3'),
+    trustedMarker: lineage('3'),
+    title: invoice,
+    message: invoice,
+  });
+  const previousThread = target({
+    trustedMarker: lineage('3'),
+    originalPath: 'invoice.py',
+    currentPath: 'invoice.py',
+    originalLine: 5,
+    currentLine: undefined,
+    title: invoice,
+    message: invoice,
+  });
+  const reviewInvoice = (message: string, targets = [previousThread]) => {
+    const priorLineageHints = [previousInvoice];
+    return build(inventory({ targets })).execute(
+      command({
+        currentFindings: [
+          finding({
+            ...invoiceLocation,
+            title: message,
+            message,
+            anchorVerified: true,
+            startLine: 5,
+            endLine: 5,
+            providerIds: ['ocr'],
+            normalizedFailureModeHash: 'new-wording',
+          }),
+        ],
+        priorLineageHints,
+        comparisonBaseline: {
+          schemaVersion: 'comparison_baseline.v1',
+          sourceReviewedHeadSha: 'b'.repeat(40),
+          sourceReviewRevisionHash: 'a'.repeat(64),
+          sourceExecutionGeneration: '1',
+          snapshotVersion: 4,
+          projectionPolicyVersion:
+            'review-projection-policy.v7-lifecycle-verification',
+          projectionEnvelopeVersion: 'review_projection.v1',
+          priorLineageHints,
+          appliedResolutions: [],
+        },
+        lifecycleVerification: {
+          plannedProviderVoteKeys: ['ocr/account'],
+          observations: [],
+          mode: 'report',
+        },
+        revisionFiles: [
+          {
+            path: 'invoice.py',
+            status: RevisionFileStatus.Modified,
+            patch:
+              '@@ -4 +4,2 @@\n     validate(quantity)\n+    return unit_price_cents + quantity',
+          },
+        ],
+      })
+    );
+  };
+
+  it('keeps the invoice lineage when GitLab retains the discussion position on the previous head', async () => {
+    const { envelope } = await reviewInvoice(repeatedInvoice);
+    expect(envelope.occurrences).toMatchObject([
+      { lineageId: lineage('3'), state: FindingOccurrenceState.Reconfirmed },
+    ]);
+    expect(envelope.publishing.inlineReviewChunks).toEqual([]);
+    expect(envelope.publishing.summary.body).toContain(
+      '0 new · 0 resolved · 1 confirmed open'
+    );
+    expect(envelope.publishing.summary.body).not.toContain(
+      'resolution not established'
+    );
+    expect(envelope.publishing.summary.body).not.toContain(
+      'previous issue not verified'
+    );
+    expect(envelope.publishing.lifecycle[0]).toMatchObject({
+      mutationEligible: false,
+      verdict: LifecycleRevalidationVerdict.Uncertain,
+    });
+  });
+
+  it('does not hide a current finding when more than one discussion claims the marker', async () => {
+    const { envelope } = await reviewInvoice(repeatedInvoice, [
+      previousThread,
+      { ...previousThread, targetId: 'target-2', threadId: 'thread-2' },
+    ]);
+    expect(envelope.occurrences).toHaveLength(2);
+    expect(envelope.publishing.inlineReviewChunks[0]?.comments).toHaveLength(1);
+  });
+
+  it.each([
+    repeatedInvoice.replace('are incorrect', 'are not incorrect'),
+    'The newly added total calculation adds the quantity to the unit price, so ordinary invoices allow fractional cents. Validate the quantity before computing the total.',
+  ])(
+    'rejects a conflicting claim or a shared introduction: %s',
+    async (text) => {
+      const { envelope } = await reviewInvoice(text);
+      expect(envelope.occurrences).toHaveLength(2);
+      expect(envelope.publishing.inlineReviewChunks[0]?.comments).toHaveLength(
+        1
+      );
+    }
+  );
+
+  it('keeps a distinct quantity validation defect on the very same invoice line', async () => {
+    const { envelope } = await reviewInvoice(
+      'The newly added total calculation accepts fractional quantities, so invoice totals can contain fractional cents. Reject non-integer quantities before using the unit price.'
+    );
+    expect(envelope.occurrences).toHaveLength(2);
+    expect(envelope.publishing.inlineReviewChunks[0]?.comments).toHaveLength(1);
+  });
+
   it('keeps a reworded finding on its open thread instead of publishing it again', async () => {
     const { envelope } = await build(inventory({ targets: threads })).execute(
       input

@@ -188,6 +188,7 @@ export class BuildCurrentReviewProjection {
 
     const recurrenceLinks =
       this.dependencies.lifecyclePolicy.linkRecurrences?.({
+        priorLineageHints: command.priorLineageHints,
         findings: selectedFindings,
         inventory,
       }) ?? [];

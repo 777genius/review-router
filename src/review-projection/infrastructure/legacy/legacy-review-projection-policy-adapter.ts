@@ -1,3 +1,4 @@
+import { repeatsHistoricalClaim } from '../../../github/comment-fingerprint';
 import { ConsensusEngine } from '../../../analysis/consensus';
 import { Deduplicator } from '../../../analysis/deduplicator';
 import { FindingFilter } from '../../../analysis/finding-filter';
@@ -54,6 +55,7 @@ import {
 } from '../../../output/reviewer-summary';
 import {
   CurrentFindingPolicyPort,
+  LinkRecurrencesQuery,
   EvaluateMergeGateQuery,
   MergeGateDecision,
   ProjectedReviewPresentation,
@@ -220,14 +222,7 @@ export class LegacyReviewProjectionPolicyAdapter
       .map((target) => target.targetId);
   }
 
-  /**
-   * Same matching and liveness rule as the direct GitHub comment dedupe: only a
-   * thread still anchored in the current diff stands in for a repeated finding.
-   */
-  linkRecurrences(query: {
-    readonly findings: readonly SelectedCurrentFinding[];
-    readonly inventory: ProjectLifecycleQuery['inventory'];
-  }): readonly RecurrenceLink[] {
+  linkRecurrences(query: LinkRecurrencesQuery): readonly RecurrenceLink[] {
     const pairs = query.inventory.targets
       .filter(isAnchoredOpenThread)
       .flatMap((target) => {
@@ -260,12 +255,62 @@ export class LegacyReviewProjectionPolicyAdapter
       );
     const findings = new Set<string>();
     const targets = new Set<string>();
-    return pairs.flatMap(({ sourceFindingId, targetId }) => {
+    const links = pairs.flatMap(({ sourceFindingId, targetId }) => {
       if (findings.has(sourceFindingId) || targets.has(targetId)) return [];
       findings.add(sourceFindingId);
       targets.add(targetId);
       return [{ sourceFindingId, targetId }];
     });
+    // A GitLab discussion may keep the old head even when the issue is
+    // reported on exactly the same line. Never manufacture a current anchor
+    // or use this fallback for resolution. Only a unique active lineage and
+    // a unique verified finding on that line can stand in for a live link.
+    for (const hint of query.priorLineageHints) {
+      if (!hint.active || !hint.line || hint.trustedMarker !== hint.lineageId)
+        continue;
+      const threads = query.inventory.targets.filter(
+        (target) => target.trustedMarker === hint.lineageId
+      );
+      const thread = threads[0];
+      if (
+        threads.length !== 1 ||
+        !thread ||
+        targets.has(thread.targetId) ||
+        thread.currentLine !== undefined ||
+        thread.disposition === LifecycleTargetDisposition.CommandSuppressed ||
+        thread.currentPath !== hint.filePath ||
+        thread.originalLine !== hint.line
+      )
+        continue;
+      const sameLine = (item: { filePath: string; line?: number }) =>
+        item.filePath === hint.filePath && item.line === hint.line;
+      const candidates = query.findings.filter(sameLine);
+      const candidate = candidates[0];
+      if (
+        candidates.length !== 1 ||
+        !candidate ||
+        candidate.anchorVerified !== true ||
+        findings.has(candidate.sourceFindingId) ||
+        hint.category !== candidate.category ||
+        hint.symbolAnchor !== candidate.symbolAnchor ||
+        query.priorLineageHints.some(
+          (other) => other !== hint && other.active && sameLine(other)
+        ) ||
+        !repeatsHistoricalClaim(hint.message, candidate.message) ||
+        !currentFindingMatchesTarget(
+          toLegacyFinding(candidate),
+          toLegacyLifecycleTarget(thread)
+        )
+      )
+        continue;
+      findings.add(candidate.sourceFindingId);
+      targets.add(thread.targetId);
+      links.push({
+        sourceFindingId: candidate.sourceFindingId,
+        targetId: thread.targetId,
+      });
+    }
+    return links;
   }
 
   async projectLifecycle(

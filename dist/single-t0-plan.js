@@ -149209,7 +149209,7 @@ var import_os5 = require("os");
 // package.json
 var package_default = {
   name: "review-router",
-  version: "1.0.251",
+  version: "1.0.252",
   description: "ReviewRouter GitHub Action for PR summaries, inline findings, and optional merge-blocking checks.",
   main: "dist/index.js",
   type: "commonjs",
@@ -210511,7 +210511,7 @@ function unique2(values) {
 }
 
 // src/output/review-banner.ts
-function renderReviewBanner(baseUrl2, presentation) {
+function renderReviewBanner(baseUrl2, presentation, risk) {
   if (!baseUrl2) return "";
   const numeric2 = {
     ...presentation.severity,
@@ -210540,6 +210540,7 @@ function renderReviewBanner(baseUrl2, presentation) {
     url3.search = new URLSearchParams({
       state: presentation.state,
       variant: presentation.variant,
+      ...risk ? { merge: String(risk.merge), security: String(risk.security) } : {},
       ...Object.fromEntries(
         Object.entries(numeric2).map(([key, value]) => [key, String(value)])
       )
@@ -211139,10 +211140,16 @@ function renderReviewerSummaryMarkdown(input) {
     lines.push("", providerFailure);
   if (incomplete && severityLine) lines.push("", severityLine);
   const chrome = compactCopy[locale];
-  const banner = renderReviewerBanner(input, incomplete, counts);
-  if (banner) lines.push("", banner);
   const risk = renderReviewerRisk(input, incomplete, counts);
-  if (risk) lines.push("", risk);
+  const banner = renderReviewerBanner(input, incomplete, counts, risk);
+  if (banner) lines.push("", banner);
+  if (risk) {
+    const fallback = banner ? "" : renderReviewRiskImage(input.bannerBaseUrl, risk.merge, risk.security);
+    const markdown = fallback ? risk.markdown.replace(riskStart, `${riskStart}
+${fallback}
+`) : risk.markdown;
+    lines.push("", markdown);
+  }
   let omitted = false;
   const pushWarning = (value) => {
     if (utf8Bytes([...lines, "", value].join("\n")) <= 12e3)
@@ -211592,9 +211599,9 @@ function renderRiskHeader(input) {
 function renderReviewerRisk(input, incomplete, counts) {
   const change = input.riskChange;
   if (!change || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(change.headSha))
-    return "";
+    return void 0;
   const headSha = input.reviewInfo?.headSha ?? input.source?.headSha;
-  if (headSha && change.headSha !== headSha) return "";
+  if (headSha && change.headSha !== headSha) return void 0;
   const currentPaths = new Set(change.paths);
   const securityFindings = (input.currentRiskFindings ?? []).map(securityRiskEvidence).filter(
     (finding) => finding !== void 0 && currentPaths.has(finding.file) && Number.isSafeInteger(finding.line) && finding.line >= 0
@@ -211608,12 +211615,11 @@ function renderReviewerRisk(input, incomplete, counts) {
     ),
     prior: input.reviewPresentation?.verification ?? input.verification
   });
-  return [
+  const markdown = [
     riskStart,
     ...renderRiskHeader({
       ...assessment,
-      headSha: change.headSha,
-      bannerBaseUrl: input.bannerBaseUrl
+      headSha: change.headSha
     }),
     "",
     "<details>",
@@ -211640,6 +211646,7 @@ function renderReviewerRisk(input, incomplete, counts) {
     "</details>",
     riskEnd
   ].join("\n");
+  return { merge: assessment.merge, security: assessment.security, markdown };
 }
 function toReviewerSummaryFinding(finding) {
   return {
@@ -212984,7 +212991,7 @@ function escapeHtmlOutsideCodeSpans(value) {
     return result2 + escape4(paragraph.slice(cursor));
   }).join("");
 }
-function renderReviewerBanner(input, incomplete, counts) {
+function renderReviewerBanner(input, incomplete, counts, risk) {
   return renderReviewBanner(
     input.bannerBaseUrl,
     input.reviewPresentation ?? {
@@ -213002,7 +213009,8 @@ function renderReviewerBanner(input, incomplete, counts) {
           total: input.coverage.totalFiles
         }
       } : {}
-    }
+    },
+    risk
   );
 }
 

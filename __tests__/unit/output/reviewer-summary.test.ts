@@ -54,9 +54,9 @@ describe('reviewer summary markdown', () => {
 
   it('publishes two commit-bound indicators and keeps an unassessed security risk unknown', () => {
     const markdown = renderReviewerSummaryMarkdown(cleanRiskInput);
-    expect(markdown).toContain(
-      '/review-risk/v1.svg?merge=1&security=unknown&layout=wide'
-    );
+    expect(markdown).toContain('merge=1&amp;security=unknown');
+    expect(markdown).not.toContain('/review-risk/v1.svg');
+    expect(markdown.match(/<img /g)).toHaveLength(1);
     expect(markdown).toContain('**Merge risk:** Minimal · level 1 of 5');
     expect(markdown).toContain('**Security risk:** Insufficient evidence');
     expect(markdown).toContain(
@@ -73,7 +73,29 @@ describe('reviewer summary markdown', () => {
         ...cleanRiskInput,
         reviewInfo: { headSha: 'b'.repeat(40) },
       })
-    ).not.toContain('/review-risk/v1.svg');
+    ).not.toContain('merge=');
+  });
+
+  it('replaces the standalone risk image when oversized coverage is downgraded', () => {
+    const summary = renderReviewerSummaryMarkdown({
+      ...cleanRiskInput,
+      coverage: { ...coverage, totalFiles: 10000 },
+    });
+    expect(summary).toContain('/review-risk/v1.svg?merge=1&security=unknown');
+    expect(summary).not.toContain('/review-banner/v1.svg');
+
+    const incomplete = markReviewSummaryIncomplete({
+      summary,
+      language: 'English',
+      preliminaryFindingCount: 0,
+      reviewedHeadSha: headSha,
+      bannerBaseUrl: cleanRiskInput.bannerBaseUrl,
+    });
+    expect(incomplete.match(/\/review-risk\/v1\.svg/g)).toHaveLength(1);
+    expect(incomplete).toContain(
+      '/review-risk/v1.svg?merge=unknown&security=unknown'
+    );
+    expect(incomplete).not.toContain('merge=1');
   });
 
   it('does not derive a reassuring level from partial review or diff coverage', () => {
@@ -83,16 +105,13 @@ describe('reviewer summary markdown', () => {
     ];
     for (const input of partialReviews) {
       const markdown = renderReviewerSummaryMarkdown(input);
-      expect(markdown).toContain('merge=unknown&security=unknown');
+      expect(markdown).toContain('merge=unknown&amp;security=unknown');
       expect(markdown).toContain('review or diff coverage is incomplete');
     }
 
     const markedIncomplete = markReviewSummaryIncomplete({
       summary: renderReviewerSummaryMarkdown(cleanRiskInput)
-        .replace(
-          'https://reviewrouter.example/review-risk/v1.svg',
-          'https://foreign.example/review-risk/v1.svg'
-        )
+        .replace('security=unknown', 'security=4')
         .replace(headSha.slice(0, 12), 'b'.repeat(12)),
       language: 'English',
       preliminaryFindingCount: 0,
@@ -100,13 +119,12 @@ describe('reviewer summary markdown', () => {
       bannerBaseUrl: cleanRiskInput.bannerBaseUrl,
     });
     expect(markedIncomplete).toContain('**Merge risk:** Insufficient evidence');
-    expect(markedIncomplete).toContain(
-      'https://reviewrouter.example/review-risk/v1.svg?merge=unknown&security=unknown'
-    );
+    expect(markedIncomplete).toContain('merge=unknown&amp;security=unknown');
     expect(markedIncomplete).toContain(
       'Reviewed commit: `' + headSha.slice(0, 12) + '`'
     );
-    expect(markedIncomplete).not.toContain('foreign.example');
+    expect(markedIncomplete).not.toContain('security=4');
+    expect(markedIncomplete).not.toContain('/review-risk/v1.svg');
     expect(markedIncomplete).not.toContain('b'.repeat(12));
     expect(markedIncomplete).not.toContain('merge=1');
   });
@@ -132,7 +150,7 @@ describe('reviewer summary markdown', () => {
       currentRiskFindings: [finding],
     };
     const markdown = renderReviewerSummaryMarkdown(input);
-    expect(markdown).toContain('merge=3&security=4');
+    expect(markdown).toContain('merge=3&amp;security=4');
     expect(markdown).toContain('**Security risk:** High · level 4 of 5');
     expect(markdown.split('<summary>Why these levels?</summary>')[1]).toContain(
       `https://github.com/example/repo/blob/${headSha}/src/component.ts#L12`

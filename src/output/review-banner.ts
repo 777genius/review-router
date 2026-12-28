@@ -4,7 +4,8 @@ import type { ReviewPresentation } from '../review-projection/domain/review-pres
 /** Stateless, non-identifying image query; failure is always text-only. */
 export function renderReviewBanner(
   baseUrl: string | undefined,
-  presentation: ReviewPresentation
+  presentation: ReviewPresentation,
+  risk?: { readonly merge: RiskLevel; readonly security: RiskLevel }
 ): string {
   if (!baseUrl) return '';
   const numeric = {
@@ -49,6 +50,9 @@ export function renderReviewBanner(
     url.search = new URLSearchParams({
       state: presentation.state,
       variant: presentation.variant,
+      ...(risk
+        ? { merge: String(risk.merge), security: String(risk.security) }
+        : {}),
       ...Object.fromEntries(
         Object.entries(numeric).map(([key, value]) => [key, String(value)])
       ),

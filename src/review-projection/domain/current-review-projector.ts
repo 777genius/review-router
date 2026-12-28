@@ -206,7 +206,14 @@ export class CurrentReviewProjector {
     const target =
       link &&
       input.inventory.targets.find((item) => item.targetId === link.targetId);
-    if (!target || matchedLineages.has(target.trustedMarker)) return undefined;
+    if (
+      !target ||
+      matchedLineages.has(target.trustedMarker) ||
+      input.inventory.targets.filter(
+        (item) => item.trustedMarker === target.trustedMarker
+      ).length !== 1
+    )
+      return undefined;
     return input.priorLineageHints.find(
       (hint) => hint.active && hint.lineageId === target.trustedMarker
     );

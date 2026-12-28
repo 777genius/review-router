@@ -150,6 +150,18 @@ export function extractInlineTitle(body: string): string {
   return stripSeverityPrefix(extractTitle(stripInlineFingerprintMarkers(body)));
 }
 
+// A stale position cannot establish that a reworded claim describes the same
+// defect. Reuse its lineage only when the full claim is identical after trim.
+export function repeatsHistoricalClaim(
+  previous: string,
+  current: string
+): boolean {
+  const left = previous.trim();
+  const right = current.trim();
+  // Preserve operators, code fences, and suggestions as part of the claim.
+  return left.length >= 30 && left === right;
+}
+
 /** Orders several plausible matches; it never decides whether one is a match. */
 export function inlineFindingSimilarity(
   existing: InlineCommentReference,

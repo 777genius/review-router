@@ -64,15 +64,18 @@ export interface ProjectLifecycleQuery {
   readonly recurrenceVetoTargetIds?: readonly string[];
 }
 
+export interface LinkRecurrencesQuery {
+  readonly priorLineageHints: readonly PriorLineageHint[];
+  readonly findings: readonly SelectedCurrentFinding[];
+  readonly inventory: CurrentLifecycleInventory;
+}
+
 export interface ReviewLifecyclePolicyPort {
   recurrenceVetoTargetIds?(query: {
     readonly findings: readonly CurrentFindingCandidate[];
     readonly inventory: CurrentLifecycleInventory;
   }): readonly string[];
-  linkRecurrences?(query: {
-    readonly findings: readonly SelectedCurrentFinding[];
-    readonly inventory: CurrentLifecycleInventory;
-  }): readonly RecurrenceLink[];
+  linkRecurrences?(query: LinkRecurrencesQuery): readonly RecurrenceLink[];
   projectLifecycle(
     query: ProjectLifecycleQuery
   ): Promise<readonly LifecycleProjectionDecision[]>;

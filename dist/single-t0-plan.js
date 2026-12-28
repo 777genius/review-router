@@ -120014,7 +120014,7 @@ function providerFailureMessage(notice, incompleteReview = false) {
     return incompleteReview ? "The review used its whole allowance of model requests before it reached every file. This review is incomplete and does not approve the changes." : "The review used its whole allowance of model requests before it finished. The result is incomplete.";
   if (notice !== "upstream_failure" && notice !== "upstream_failure_unknown" && notice !== "request_outcome_unknown")
     return void 0;
-  return (notice === "request_outcome_unknown" ? "The review service could not confirm the result. " : "The review provider did not return a usable result. ") + (notice === "upstream_failure_unknown" ? "The request outcome is unknown. " : notice === "request_outcome_unknown" ? "The request may have reached the provider. " : "") + (notice === "upstream_failure_unknown" || notice === "request_outcome_unknown" ? "ReviewRouter did not retry automatically to avoid duplicate work. " : "") + (incompleteReview ? "This review is incomplete and does not approve the changes. " : "An incomplete review does not approve the changes. ") + (notice === "upstream_failure_unknown" || notice === "request_outcome_unknown" ? "The earlier request may still be running after this GitHub run finishes. Starting a new review may repeat that work." : "Wait for this run to finish, then start a new review.");
+  return (notice === "request_outcome_unknown" ? "The review service could not confirm the result. " : "The review provider did not return a usable result. ") + (notice === "upstream_failure_unknown" ? "The request outcome is unknown. " : notice === "request_outcome_unknown" ? "The request may have reached the provider. " : "") + (notice === "upstream_failure_unknown" || notice === "request_outcome_unknown" ? "ReviewRouter did not retry automatically to avoid duplicate work. " : "") + (incompleteReview ? "This review is incomplete and does not approve the changes. " : "An incomplete review does not approve the changes. ") + (notice === "upstream_failure_unknown" || notice === "request_outcome_unknown" ? "The earlier request may still be running after this run finishes. Starting a new review may repeat that work." : "Wait for this run to finish, then start a new review.");
 }
 
 // src/control-plane/generated/review-action-v2/review-model-dispatch-contract.ts
@@ -198811,7 +198811,10 @@ var CurrentReviewProjector = class {
       (item) => item.sourceFindingId === finding.sourceFindingId
     );
     const target = link && input.inventory.targets.find((item) => item.targetId === link.targetId);
-    if (!target || matchedLineages.has(target.trustedMarker)) return void 0;
+    if (!target || matchedLineages.has(target.trustedMarker) || input.inventory.targets.filter(
+      (item) => item.trustedMarker === target.trustedMarker
+    ).length !== 1)
+      return void 0;
     return input.priorLineageHints.find(
       (hint) => hint.active && hint.lineageId === target.trustedMarker
     );
@@ -206766,6 +206769,11 @@ function extractInlineSeverity(body2) {
 function extractInlineTitle(body2) {
   return stripSeverityPrefix(extractTitle(stripInlineFingerprintMarkers(body2)));
 }
+function repeatsHistoricalClaim(previous, current) {
+  const left = previous.trim();
+  const right = current.trim();
+  return left.length >= 30 && left === right;
+}
 function inlineFindingSimilarity(existing, candidate) {
   const [left, right] = [existing.body, candidate.body].map(
     stripInlineFingerprintMarkers
@@ -207895,6 +207903,7 @@ var BuildCurrentReviewProjection = class {
       }));
     validateLifecycleDecisions(inventory, lifecycleDecisions);
     const recurrenceLinks = this.dependencies.lifecyclePolicy.linkRecurrences?.({
+      priorLineageHints: command.priorLineageHints,
       findings: selectedFindings,
       inventory
     }) ?? [];
@@ -208269,14 +208278,26 @@ function applyPlacementDecisions(occurrences, decisions) {
   );
 }
 function keepOpenThreadsInPlace(occurrences, inventory, recurrenceLinks) {
+  const markerCounts = /* @__PURE__ */ new Map();
+  for (const target of inventory.targets) {
+    markerCounts.set(
+      target.trustedMarker,
+      (markerCounts.get(target.trustedMarker) ?? 0) + 1
+    );
+  }
   const openLineages = new Set(
-    inventory.targets.filter(isAnchoredOpenThread).map((target) => target.trustedMarker)
+    inventory.targets.filter(
+      (target) => isAnchoredOpenThread(target) && markerCounts.get(target.trustedMarker) === 1
+    ).map((target) => target.trustedMarker)
   );
-  const linkedFindings = new Set(
-    recurrenceLinks.map((link) => link.sourceFindingId)
+  const targetById = new Map(
+    inventory.targets.map((target) => [target.targetId, target])
   );
   return occurrences.map(
-    (occurrence) => occurrence.placement.kind === "inline" /* Inline */ && (openLineages.has(occurrence.lineageId) || occurrence.sourceFindingIds.some((id) => linkedFindings.has(id))) ? {
+    (occurrence) => occurrence.placement.kind === "inline" /* Inline */ && (openLineages.has(occurrence.lineageId) || recurrenceLinks.some((link) => {
+      const target = targetById.get(link.targetId);
+      return target && markerCounts.get(target.trustedMarker) === 1 && target.trustedMarker === occurrence.lineageId && occurrence.sourceFindingIds.includes(link.sourceFindingId);
+    })) ? {
       ...occurrence,
       placement: {
         lineageId: occurrence.lineageId,
@@ -213446,10 +213467,6 @@ var LegacyReviewProjectionPolicyAdapter = class {
       )
     ).map((target) => target.targetId);
   }
-  /**
-   * Same matching and liveness rule as the direct GitHub comment dedupe: only a
-   * thread still anchored in the current diff stands in for a repeated finding.
-   */
   linkRecurrences(query) {
     const pairs2 = query.inventory.targets.filter(isAnchoredOpenThread).flatMap((target) => {
       const legacyTarget = toLegacyLifecycleTarget(target);
@@ -213476,12 +213493,41 @@ var LegacyReviewProjectionPolicyAdapter = class {
     );
     const findings = /* @__PURE__ */ new Set();
     const targets = /* @__PURE__ */ new Set();
-    return pairs2.flatMap(({ sourceFindingId, targetId }) => {
+    const links = pairs2.flatMap(({ sourceFindingId, targetId }) => {
       if (findings.has(sourceFindingId) || targets.has(targetId)) return [];
       findings.add(sourceFindingId);
       targets.add(targetId);
       return [{ sourceFindingId, targetId }];
     });
+    for (const hint of query.priorLineageHints) {
+      if (!hint.active || !hint.line || hint.trustedMarker !== hint.lineageId)
+        continue;
+      const threads = query.inventory.targets.filter(
+        (target) => target.trustedMarker === hint.lineageId
+      );
+      const thread = threads[0];
+      if (threads.length !== 1 || !thread || targets.has(thread.targetId) || thread.currentLine !== void 0 || thread.disposition !== "active" /* Active */ || thread.currentPath !== hint.filePath || thread.originalLine !== hint.line)
+        continue;
+      const sameLine = (item) => item.filePath === hint.filePath && item.line === hint.line;
+      const candidates = query.findings.filter(sameLine);
+      const candidate = candidates[0];
+      if (candidates.length !== 1 || !candidate || candidate.anchorVerified !== true || findings.has(candidate.sourceFindingId) || hint.category !== candidate.category || hint.symbolAnchor !== candidate.symbolAnchor || // PriorLineageHint does not store a suggestion, so we cannot prove
+      // that a current suggestion was present in the previous finding.
+      Boolean(candidate.suggestion?.trim()) || query.priorLineageHints.some(
+        (other) => other !== hint && other.active && sameLine(other)
+      ) || !repeatsHistoricalClaim(hint.message, candidate.message) || !currentFindingMatchesTarget(
+        toLegacyFinding(candidate),
+        toLegacyLifecycleTarget(thread)
+      ))
+        continue;
+      findings.add(candidate.sourceFindingId);
+      targets.add(thread.targetId);
+      links.push({
+        sourceFindingId: candidate.sourceFindingId,
+        targetId: thread.targetId
+      });
+    }
+    return links;
   }
   async projectLifecycle(query) {
     const targets = query.inventory.targets.filter(

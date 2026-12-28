@@ -790,6 +790,35 @@ describe('BuildCurrentReviewProjection', () => {
     }
   });
 
+  it('does not suppress an inline finding when a raw recurrence link was not assigned a lineage', async () => {
+    const oldTarget = target();
+    const useCase = new BuildCurrentReviewProjection({
+      lifecycleInventory: new MutableInventoryPort(
+        inventory({ targets: [oldTarget] })
+      ),
+      findingPolicy: new PassThroughFindingPolicy(),
+      lifecyclePolicy: {
+        ...new RevalidationLifecyclePolicy(),
+        projectLifecycle: new RevalidationLifecyclePolicy().projectLifecycle,
+        linkRecurrences: () => [
+          { sourceFindingId: 'finding-1', targetId: oldTarget.targetId },
+        ],
+      },
+      presentationPolicy: new DeterministicPresentationPolicy(),
+      mergeGatePolicy: new DeterministicGatePolicy(),
+      limits: testLimits(),
+    });
+    const result = await useCase.execute(
+      command({ currentFindings: [finding()] })
+    );
+    expect(result.envelope.occurrences[0].lineageId).not.toBe(
+      oldTarget.trustedMarker
+    );
+    expect(
+      result.envelope.publishing.inlineReviewChunks[0]?.comments
+    ).toHaveLength(1);
+  });
+
   it('changes projection when a current human reply or skip changes inventory', async () => {
     const currentFinding = finding({ trustedMarker: CURRENT_MARKER });
     const inventoryPort = new MutableInventoryPort(
@@ -1247,6 +1276,271 @@ describe('repeated review of open threads', () => {
     ],
   });
 
+  const invoice =
+    'The newly added total calculation adds the quantity to the unit price, so it returns incorrect invoice totals (for example, 500 cents × 2 yields 502 rather than 1000). Multiply the unit price by the validated quantity instead.';
+  const repeatedInvoice =
+    'The newly added total calculation adds the quantity to the unit price, so ordinary invoices are incorrect (for example, 500 cents × 2 returns 502 instead of 1000). Compute the unit price multiplied by the quantity.';
+  const invoiceLocation = { filePath: 'invoice.py', line: 5, category: 'bug' };
+  const previousInvoice = hint({
+    ...invoiceLocation,
+    lineageId: lineage('3'),
+    trustedMarker: lineage('3'),
+    title: invoice,
+    message: invoice,
+  });
+  const previousThread = target({
+    trustedMarker: lineage('3'),
+    originalPath: 'invoice.py',
+    currentPath: 'invoice.py',
+    originalLine: 5,
+    currentLine: undefined,
+    title: invoice,
+    message: invoice,
+  });
+  const reviewInvoice = (
+    message: string,
+    targets = [previousThread],
+    suggestion?: string,
+    failureModeHash = 'new-wording'
+  ) => {
+    const priorLineageHints = [previousInvoice];
+    return build(inventory({ targets })).execute(
+      command({
+        currentFindings: [
+          finding({
+            ...invoiceLocation,
+            title: message,
+            message,
+            ...(suggestion ? { suggestion } : {}),
+            anchorVerified: true,
+            startLine: 5,
+            endLine: 5,
+            providerIds: ['ocr'],
+            normalizedFailureModeHash: failureModeHash,
+          }),
+        ],
+        priorLineageHints,
+        comparisonBaseline: {
+          schemaVersion: 'comparison_baseline.v1',
+          sourceReviewedHeadSha: 'b'.repeat(40),
+          sourceReviewRevisionHash: 'a'.repeat(64),
+          sourceExecutionGeneration: '1',
+          snapshotVersion: 4,
+          projectionPolicyVersion:
+            'review-projection-policy.v7-lifecycle-verification',
+          projectionEnvelopeVersion: 'review_projection.v1',
+          priorLineageHints,
+          appliedResolutions: [],
+        },
+        lifecycleVerification: {
+          plannedProviderVoteKeys: ['ocr/account'],
+          observations: [],
+          mode: 'report',
+        },
+        revisionFiles: [
+          {
+            path: 'invoice.py',
+            status: RevisionFileStatus.Modified,
+            patch:
+              '@@ -4 +4,2 @@\n     validate(quantity)\n+    return unit_price_cents + quantity',
+          },
+        ],
+      })
+    );
+  };
+
+  it('keeps the invoice lineage when GitLab retains the discussion position on the previous head', async () => {
+    const { envelope } = await reviewInvoice(invoice);
+    expect(envelope.occurrences).toMatchObject([
+      { lineageId: lineage('3'), state: FindingOccurrenceState.Reconfirmed },
+    ]);
+    expect(envelope.publishing.inlineReviewChunks).toEqual([]);
+    expect(envelope.publishing.summary.body).toContain(
+      '0 new · 0 resolved · 1 confirmed open'
+    );
+    expect(envelope.publishing.summary.body).not.toContain(
+      'resolution not established'
+    );
+    expect(envelope.publishing.summary.body).not.toContain(
+      'previous issue not verified'
+    );
+    expect(envelope.publishing.lifecycle[0]).toMatchObject({
+      mutationEligible: false,
+      verdict: LifecycleRevalidationVerdict.Uncertain,
+    });
+  });
+
+  it('publishes a reworded claim when the prior discussion position is stale', async () => {
+    const { envelope } = await reviewInvoice(repeatedInvoice);
+    expect(envelope.occurrences).toHaveLength(2);
+    expect(envelope.publishing.inlineReviewChunks[0]?.comments).toHaveLength(1);
+  });
+
+  it('does not reuse a stale discussion after a human reply', async () => {
+    const { envelope } = await reviewInvoice(invoice, [
+      { ...previousThread, disposition: LifecycleTargetDisposition.HumanReply },
+    ]);
+    expect(envelope.occurrences).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ state: FindingOccurrenceState.New }),
+        expect.objectContaining({
+          lineageId: lineage('3'),
+          state: FindingOccurrenceState.Uncertain,
+        }),
+      ])
+    );
+    expect(envelope.publishing.inlineReviewChunks[0]?.comments).toHaveLength(1);
+  });
+
+  it.each(['new-wording', previousInvoice.normalizedFailureModeHash])(
+    'retains a suggestion on a stale thread with failure-mode hash %s',
+    async (failureModeHash) => {
+      const { envelope } = await reviewInvoice(
+        invoice,
+        [previousThread],
+        'return unit_price_cents * quantity',
+        failureModeHash
+      );
+      expect(envelope.publishing.inlineReviewChunks[0]?.comments).toHaveLength(
+        1
+      );
+      expect(
+        envelope.publishing.inlineReviewChunks[0]?.comments[0].body
+      ).toContain('return unit_price_cents * quantity');
+    }
+  );
+
+  it.each([
+    [LifecycleTargetDisposition.Active, FindingOccurrenceState.Reconfirmed],
+    [
+      LifecycleTargetDisposition.CommandSuppressed,
+      FindingOccurrenceState.SuppressedByHuman,
+    ],
+  ])(
+    'preserves anchored %s behavior with a suggestion',
+    async (disposition, state) => {
+      const { envelope } = await reviewInvoice(
+        invoice,
+        [{ ...previousThread, currentLine: 5, disposition }],
+        'return unit_price_cents * quantity',
+        previousInvoice.normalizedFailureModeHash
+      );
+      expect(envelope.occurrences).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ lineageId: lineage('3'), state }),
+        ])
+      );
+      expect(envelope.publishing.inlineReviewChunks).toEqual([]);
+    }
+  );
+
+  it.each([
+    [
+      'Use x < 10 in the validation check to prevent overflow.',
+      'Use x > 10 in the validation check to prevent overflow.',
+    ],
+    [
+      'Check the permission before execution.\n\n```ts\nallow()\n```',
+      'Check the permission before execution.\n\n```ts\ndeny()\n```',
+    ],
+    [
+      'The request bypasses this authorization guard.\n\n**Suggestion:** Call allow().',
+      'The request bypasses this authorization guard.\n\n**Suggestion:** Call deny().',
+    ],
+  ])(
+    'keeps changed operators, code, and suggestions distinct',
+    (prior, current) => {
+      expect(repeatsHistoricalClaim(prior, current)).toBe(false);
+      expect(repeatsHistoricalClaim(prior, prior)).toBe(true);
+    }
+  );
+
+  it('keeps distinct authorization claims with different roles as new findings', async () => {
+    const prior =
+      'The authorization check permits users to delete any project when their role is viewer. Require the admin role before deleting a project.';
+    const current =
+      'The authorization check permits users to delete any project when their role is editor. Require the owner role before deleting a project.';
+    const priorLineageHints = [
+      hint({
+        ...invoiceLocation,
+        lineageId: lineage('3'),
+        trustedMarker: lineage('3'),
+        title: prior,
+        message: prior,
+      }),
+    ];
+    const { envelope } = await build(
+      inventory({
+        targets: [{ ...previousThread, title: prior, message: prior }],
+      })
+    ).execute(
+      command({
+        currentFindings: [
+          finding({
+            ...invoiceLocation,
+            title: current,
+            message: current,
+            anchorVerified: true,
+            startLine: 5,
+            endLine: 5,
+            providerIds: ['ocr'],
+            normalizedFailureModeHash: 'different-roles',
+          }),
+        ],
+        priorLineageHints,
+        revisionFiles: [
+          {
+            path: 'invoice.py',
+            status: RevisionFileStatus.Modified,
+            patch:
+              '@@ -4 +4,2 @@\n context\n+    return unit_price_cents + quantity',
+          },
+        ],
+      })
+    );
+    expect(envelope.publishing.inlineReviewChunks[0]?.comments).toHaveLength(1);
+  });
+
+  it('does not hide a current finding when more than one discussion claims the marker', async () => {
+    const { envelope } = await reviewInvoice(invoice, [
+      previousThread,
+      { ...previousThread, targetId: 'target-2', threadId: 'thread-2' },
+    ]);
+    expect(envelope.occurrences).toHaveLength(2);
+    expect(envelope.publishing.inlineReviewChunks[0]?.comments).toHaveLength(1);
+  });
+
+  it('does not suppress an inline finding when two anchored threads claim its marker', async () => {
+    const anchored = { ...previousThread, currentLine: 5 };
+    const { envelope } = await reviewInvoice(invoice, [
+      anchored,
+      { ...anchored, targetId: 'target-2', threadId: 'thread-2' },
+    ]);
+    expect(envelope.publishing.inlineReviewChunks[0]?.comments).toHaveLength(1);
+  });
+
+  it.each([
+    repeatedInvoice.replace('are incorrect', 'are not incorrect'),
+    'The newly added total calculation adds the quantity to the unit price, so ordinary invoices allow fractional cents. Validate the quantity before computing the total.',
+  ])(
+    'rejects a conflicting claim or a shared introduction: %s',
+    async (text) => {
+      const { envelope } = await reviewInvoice(text);
+      expect(envelope.occurrences).toHaveLength(2);
+      expect(envelope.publishing.inlineReviewChunks[0]?.comments).toHaveLength(
+        1
+      );
+    }
+  );
+
+  it('keeps a distinct quantity validation defect on the very same invoice line', async () => {
+    const { envelope } = await reviewInvoice(
+      'The newly added total calculation accepts fractional quantities, so invoice totals can contain fractional cents. Reject non-integer quantities before using the unit price.'
+    );
+    expect(envelope.occurrences).toHaveLength(2);
+    expect(envelope.publishing.inlineReviewChunks[0]?.comments).toHaveLength(1);
+  });
+
   it('keeps a reworded finding on its open thread instead of publishing it again', async () => {
     const { envelope } = await build(inventory({ targets: threads })).execute(
       input
@@ -1651,3 +1945,4 @@ describe('accepted companion confirmations', () => {
     }
   });
 });
+import { repeatsHistoricalClaim } from '../../../src/github/comment-fingerprint';

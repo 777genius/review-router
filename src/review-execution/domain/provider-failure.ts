@@ -90,7 +90,7 @@ export function providerFailureMessage(
       : 'An incomplete review does not approve the changes. ') +
     (notice === 'upstream_failure_unknown' ||
     notice === 'request_outcome_unknown'
-      ? 'The earlier request may still be running after this GitHub run finishes. Starting a new review may repeat that work.'
+      ? 'The earlier request may still be running after this run finishes. Starting a new review may repeat that work.'
       : 'Wait for this run to finish, then start a new review.')
   );
 }

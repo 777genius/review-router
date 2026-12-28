@@ -1376,6 +1376,22 @@ describe('repeated review of open threads', () => {
     expect(envelope.publishing.inlineReviewChunks[0]?.comments).toHaveLength(1);
   });
 
+  it('does not reuse a stale discussion after a human reply', async () => {
+    const { envelope } = await reviewInvoice(invoice, [
+      { ...previousThread, disposition: LifecycleTargetDisposition.HumanReply },
+    ]);
+    expect(envelope.occurrences).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ state: FindingOccurrenceState.New }),
+        expect.objectContaining({
+          lineageId: lineage('3'),
+          state: FindingOccurrenceState.Uncertain,
+        }),
+      ])
+    );
+    expect(envelope.publishing.inlineReviewChunks[0]?.comments).toHaveLength(1);
+  });
+
   it.each(['new-wording', previousInvoice.normalizedFailureModeHash])(
     'retains a suggestion on a stale thread with failure-mode hash %s',
     async (failureModeHash) => {

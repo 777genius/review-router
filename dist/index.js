@@ -242679,7 +242679,7 @@ var LegacyReviewProjectionPolicyAdapter = class {
         (target) => target.trustedMarker === hint.lineageId
       );
       const thread = threads[0];
-      if (threads.length !== 1 || !thread || targets.has(thread.targetId) || thread.currentLine !== void 0 || thread.disposition === "command_suppressed" /* CommandSuppressed */ || thread.currentPath !== hint.filePath || thread.originalLine !== hint.line)
+      if (threads.length !== 1 || !thread || targets.has(thread.targetId) || thread.currentLine !== void 0 || thread.disposition !== "active" /* Active */ || thread.currentPath !== hint.filePath || thread.originalLine !== hint.line)
         continue;
       const sameLine = (item) => item.filePath === hint.filePath && item.line === hint.line;
       const candidates = query.findings.filter(sameLine);

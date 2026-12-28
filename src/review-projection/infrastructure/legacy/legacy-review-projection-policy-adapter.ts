@@ -277,7 +277,7 @@ export class LegacyReviewProjectionPolicyAdapter
         !thread ||
         targets.has(thread.targetId) ||
         thread.currentLine !== undefined ||
-        thread.disposition === LifecycleTargetDisposition.CommandSuppressed ||
+        thread.disposition !== LifecycleTargetDisposition.Active ||
         thread.currentPath !== hint.filePath ||
         thread.originalLine !== hint.line
       )

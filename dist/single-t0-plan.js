@@ -206767,15 +206767,9 @@ function extractInlineTitle(body2) {
   return stripSeverityPrefix(extractTitle(stripInlineFingerprintMarkers(body2)));
 }
 function repeatsHistoricalClaim(previous, current) {
-  const words = (text4) => semanticText(text4).toLowerCase().match(/[\p{L}\p{N}_'’]+/gu) ?? [];
-  const left = words(previous);
-  const right = words(current);
-  const negated = (tokens) => tokens.some(
-    (token) => /^(?:no|not|never|without|cannot)$|n['’]t$/u.test(token)
-  );
-  const pairs2 = (tokens) => new Set(tokens.slice(1).map((word, i) => tokens[i] + " " + word));
-  const tail = (tokens) => new Set(tokens.slice(Math.floor(tokens.length / 2)));
-  return Math.min(left.length, right.length) >= 10 && !negated(left) && !negated(right) && diceSimilarity(new Set(left), new Set(right)) >= 0.72 && diceSimilarity(pairs2(left), pairs2(right)) >= 0.5 && diceSimilarity(tail(left), tail(right)) >= 0.45;
+  const left = previous.trim();
+  const right = current.trim();
+  return left.length >= 30 && left === right;
 }
 function inlineFindingSimilarity(existing, candidate) {
   const [left, right] = [existing.body, candidate.body].map(

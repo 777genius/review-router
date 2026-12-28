@@ -150,34 +150,16 @@ export function extractInlineTitle(body: string): string {
   return stripSeverityPrefix(extractTitle(stripInlineFingerprintMarkers(body)));
 }
 
-// Stale line numbers need stronger evidence than a live discussion.
-// Compare phrasing throughout the message, not just a shared introduction.
+// A stale position cannot establish that a reworded claim describes the same
+// defect. Reuse its lineage only when the full claim is identical after trim.
 export function repeatsHistoricalClaim(
   previous: string,
   current: string
 ): boolean {
-  const words = (text: string) =>
-    semanticText(text)
-      .toLowerCase()
-      .match(/[\p{L}\p{N}_'’]+/gu) ?? [];
-  const left = words(previous);
-  const right = words(current);
-  const negated = (tokens: string[]) =>
-    tokens.some((token) =>
-      /^(?:no|not|never|without|cannot)$|n['’]t$/u.test(token)
-    );
-  const pairs = (tokens: string[]) =>
-    new Set(tokens.slice(1).map((word, i) => tokens[i] + ' ' + word));
-  const tail = (tokens: string[]) =>
-    new Set(tokens.slice(Math.floor(tokens.length / 2)));
-  return (
-    Math.min(left.length, right.length) >= 10 &&
-    !negated(left) &&
-    !negated(right) &&
-    diceSimilarity(new Set(left), new Set(right)) >= 0.72 &&
-    diceSimilarity(pairs(left), pairs(right)) >= 0.5 &&
-    diceSimilarity(tail(left), tail(right)) >= 0.45
-  );
+  const left = previous.trim();
+  const right = current.trim();
+  // Preserve operators, code fences, and suggestions as part of the claim.
+  return left.length >= 30 && left === right;
 }
 
 /** Orders several plausible matches; it never decides whether one is a match. */

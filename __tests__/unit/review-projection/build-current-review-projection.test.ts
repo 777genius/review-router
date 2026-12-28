@@ -1315,7 +1315,7 @@ describe('repeated review of open threads', () => {
   };
 
   it('keeps the invoice lineage when GitLab retains the discussion position on the previous head', async () => {
-    const { envelope } = await reviewInvoice(repeatedInvoice);
+    const { envelope } = await reviewInvoice(invoice);
     expect(envelope.occurrences).toMatchObject([
       { lineageId: lineage('3'), state: FindingOccurrenceState.Reconfirmed },
     ]);
@@ -1333,6 +1333,79 @@ describe('repeated review of open threads', () => {
       mutationEligible: false,
       verdict: LifecycleRevalidationVerdict.Uncertain,
     });
+  });
+
+  it('publishes a reworded claim when the prior discussion position is stale', async () => {
+    const { envelope } = await reviewInvoice(repeatedInvoice);
+    expect(envelope.occurrences).toHaveLength(2);
+    expect(envelope.publishing.inlineReviewChunks[0]?.comments).toHaveLength(1);
+  });
+
+  it.each([
+    [
+      'Use x < 10 in the validation check to prevent overflow.',
+      'Use x > 10 in the validation check to prevent overflow.',
+    ],
+    [
+      'Check the permission before execution.\n\n```ts\nallow()\n```',
+      'Check the permission before execution.\n\n```ts\ndeny()\n```',
+    ],
+    [
+      'The request bypasses this authorization guard.\n\n**Suggestion:** Call allow().',
+      'The request bypasses this authorization guard.\n\n**Suggestion:** Call deny().',
+    ],
+  ])(
+    'keeps changed operators, code, and suggestions distinct',
+    (prior, current) => {
+      expect(repeatsHistoricalClaim(prior, current)).toBe(false);
+      expect(repeatsHistoricalClaim(prior, prior)).toBe(true);
+    }
+  );
+
+  it('keeps distinct authorization claims with different roles as new findings', async () => {
+    const prior =
+      'The authorization check permits users to delete any project when their role is viewer. Require the admin role before deleting a project.';
+    const current =
+      'The authorization check permits users to delete any project when their role is editor. Require the owner role before deleting a project.';
+    const priorLineageHints = [
+      hint({
+        ...invoiceLocation,
+        lineageId: lineage('3'),
+        trustedMarker: lineage('3'),
+        title: prior,
+        message: prior,
+      }),
+    ];
+    const { envelope } = await build(
+      inventory({
+        targets: [{ ...previousThread, title: prior, message: prior }],
+      })
+    ).execute(
+      command({
+        currentFindings: [
+          finding({
+            ...invoiceLocation,
+            title: current,
+            message: current,
+            anchorVerified: true,
+            startLine: 5,
+            endLine: 5,
+            providerIds: ['ocr'],
+            normalizedFailureModeHash: 'different-roles',
+          }),
+        ],
+        priorLineageHints,
+        revisionFiles: [
+          {
+            path: 'invoice.py',
+            status: RevisionFileStatus.Modified,
+            patch:
+              '@@ -4 +4,2 @@\n context\n+    return unit_price_cents + quantity',
+          },
+        ],
+      })
+    );
+    expect(envelope.publishing.inlineReviewChunks[0]?.comments).toHaveLength(1);
   });
 
   it('does not hide a current finding when more than one discussion claims the marker', async () => {
@@ -1770,3 +1843,4 @@ describe('accepted companion confirmations', () => {
     }
   });
 });
+import { repeatsHistoricalClaim } from '../../../src/github/comment-fingerprint';

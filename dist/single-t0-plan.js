@@ -198811,7 +198811,10 @@ var CurrentReviewProjector = class {
       (item) => item.sourceFindingId === finding.sourceFindingId
     );
     const target = link && input.inventory.targets.find((item) => item.targetId === link.targetId);
-    if (!target || matchedLineages.has(target.trustedMarker)) return void 0;
+    if (!target || matchedLineages.has(target.trustedMarker) || input.inventory.targets.filter(
+      (item) => item.trustedMarker === target.trustedMarker
+    ).length !== 1)
+      return void 0;
     return input.priorLineageHints.find(
       (hint) => hint.active && hint.lineageId === target.trustedMarker
     );
@@ -208275,14 +208278,26 @@ function applyPlacementDecisions(occurrences, decisions) {
   );
 }
 function keepOpenThreadsInPlace(occurrences, inventory, recurrenceLinks) {
+  const markerCounts = /* @__PURE__ */ new Map();
+  for (const target of inventory.targets) {
+    markerCounts.set(
+      target.trustedMarker,
+      (markerCounts.get(target.trustedMarker) ?? 0) + 1
+    );
+  }
   const openLineages = new Set(
-    inventory.targets.filter(isAnchoredOpenThread).map((target) => target.trustedMarker)
+    inventory.targets.filter(
+      (target) => isAnchoredOpenThread(target) && markerCounts.get(target.trustedMarker) === 1
+    ).map((target) => target.trustedMarker)
   );
-  const linkedFindings = new Set(
-    recurrenceLinks.map((link) => link.sourceFindingId)
+  const targetById = new Map(
+    inventory.targets.map((target) => [target.targetId, target])
   );
   return occurrences.map(
-    (occurrence) => occurrence.placement.kind === "inline" /* Inline */ && (openLineages.has(occurrence.lineageId) || occurrence.sourceFindingIds.some((id) => linkedFindings.has(id))) ? {
+    (occurrence) => occurrence.placement.kind === "inline" /* Inline */ && (openLineages.has(occurrence.lineageId) || recurrenceLinks.some((link) => {
+      const target = targetById.get(link.targetId);
+      return target && markerCounts.get(target.trustedMarker) === 1 && target.trustedMarker === occurrence.lineageId && occurrence.sourceFindingIds.includes(link.sourceFindingId);
+    })) ? {
       ...occurrence,
       placement: {
         lineageId: occurrence.lineageId,
@@ -213496,7 +213511,9 @@ var LegacyReviewProjectionPolicyAdapter = class {
       const sameLine = (item) => item.filePath === hint.filePath && item.line === hint.line;
       const candidates = query.findings.filter(sameLine);
       const candidate = candidates[0];
-      if (candidates.length !== 1 || !candidate || candidate.anchorVerified !== true || findings.has(candidate.sourceFindingId) || hint.category !== candidate.category || hint.symbolAnchor !== candidate.symbolAnchor || query.priorLineageHints.some(
+      if (candidates.length !== 1 || !candidate || candidate.anchorVerified !== true || findings.has(candidate.sourceFindingId) || hint.category !== candidate.category || hint.symbolAnchor !== candidate.symbolAnchor || // PriorLineageHint does not store a suggestion, so we cannot prove
+      // that a current suggestion was present in the previous finding.
+      Boolean(candidate.suggestion?.trim()) || query.priorLineageHints.some(
         (other) => other !== hint && other.active && sameLine(other)
       ) || !repeatsHistoricalClaim(hint.message, candidate.message) || !currentFindingMatchesTarget(
         toLegacyFinding(candidate),

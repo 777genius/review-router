@@ -790,6 +790,35 @@ describe('BuildCurrentReviewProjection', () => {
     }
   });
 
+  it('does not suppress an inline finding when a raw recurrence link was not assigned a lineage', async () => {
+    const oldTarget = target();
+    const useCase = new BuildCurrentReviewProjection({
+      lifecycleInventory: new MutableInventoryPort(
+        inventory({ targets: [oldTarget] })
+      ),
+      findingPolicy: new PassThroughFindingPolicy(),
+      lifecyclePolicy: {
+        ...new RevalidationLifecyclePolicy(),
+        projectLifecycle: new RevalidationLifecyclePolicy().projectLifecycle,
+        linkRecurrences: () => [
+          { sourceFindingId: 'finding-1', targetId: oldTarget.targetId },
+        ],
+      },
+      presentationPolicy: new DeterministicPresentationPolicy(),
+      mergeGatePolicy: new DeterministicGatePolicy(),
+      limits: testLimits(),
+    });
+    const result = await useCase.execute(
+      command({ currentFindings: [finding()] })
+    );
+    expect(result.envelope.occurrences[0].lineageId).not.toBe(
+      oldTarget.trustedMarker
+    );
+    expect(
+      result.envelope.publishing.inlineReviewChunks[0]?.comments
+    ).toHaveLength(1);
+  });
+
   it('changes projection when a current human reply or skip changes inventory', async () => {
     const currentFinding = finding({ trustedMarker: CURRENT_MARKER });
     const inventoryPort = new MutableInventoryPort(
@@ -1268,7 +1297,12 @@ describe('repeated review of open threads', () => {
     title: invoice,
     message: invoice,
   });
-  const reviewInvoice = (message: string, targets = [previousThread]) => {
+  const reviewInvoice = (
+    message: string,
+    targets = [previousThread],
+    suggestion?: string,
+    failureModeHash = 'new-wording'
+  ) => {
     const priorLineageHints = [previousInvoice];
     return build(inventory({ targets })).execute(
       command({
@@ -1277,11 +1311,12 @@ describe('repeated review of open threads', () => {
             ...invoiceLocation,
             title: message,
             message,
+            ...(suggestion ? { suggestion } : {}),
             anchorVerified: true,
             startLine: 5,
             endLine: 5,
             providerIds: ['ocr'],
-            normalizedFailureModeHash: 'new-wording',
+            normalizedFailureModeHash: failureModeHash,
           }),
         ],
         priorLineageHints,
@@ -1340,6 +1375,48 @@ describe('repeated review of open threads', () => {
     expect(envelope.occurrences).toHaveLength(2);
     expect(envelope.publishing.inlineReviewChunks[0]?.comments).toHaveLength(1);
   });
+
+  it.each(['new-wording', previousInvoice.normalizedFailureModeHash])(
+    'retains a suggestion on a stale thread with failure-mode hash %s',
+    async (failureModeHash) => {
+      const { envelope } = await reviewInvoice(
+        invoice,
+        [previousThread],
+        'return unit_price_cents * quantity',
+        failureModeHash
+      );
+      expect(envelope.publishing.inlineReviewChunks[0]?.comments).toHaveLength(
+        1
+      );
+      expect(
+        envelope.publishing.inlineReviewChunks[0]?.comments[0].body
+      ).toContain('return unit_price_cents * quantity');
+    }
+  );
+
+  it.each([
+    [LifecycleTargetDisposition.Active, FindingOccurrenceState.Reconfirmed],
+    [
+      LifecycleTargetDisposition.CommandSuppressed,
+      FindingOccurrenceState.SuppressedByHuman,
+    ],
+  ])(
+    'preserves anchored %s behavior with a suggestion',
+    async (disposition, state) => {
+      const { envelope } = await reviewInvoice(
+        invoice,
+        [{ ...previousThread, currentLine: 5, disposition }],
+        'return unit_price_cents * quantity',
+        previousInvoice.normalizedFailureModeHash
+      );
+      expect(envelope.occurrences).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ lineageId: lineage('3'), state }),
+        ])
+      );
+      expect(envelope.publishing.inlineReviewChunks).toEqual([]);
+    }
+  );
 
   it.each([
     [
@@ -1409,11 +1486,20 @@ describe('repeated review of open threads', () => {
   });
 
   it('does not hide a current finding when more than one discussion claims the marker', async () => {
-    const { envelope } = await reviewInvoice(repeatedInvoice, [
+    const { envelope } = await reviewInvoice(invoice, [
       previousThread,
       { ...previousThread, targetId: 'target-2', threadId: 'thread-2' },
     ]);
     expect(envelope.occurrences).toHaveLength(2);
+    expect(envelope.publishing.inlineReviewChunks[0]?.comments).toHaveLength(1);
+  });
+
+  it('does not suppress an inline finding when two anchored threads claim its marker', async () => {
+    const anchored = { ...previousThread, currentLine: 5 };
+    const { envelope } = await reviewInvoice(invoice, [
+      anchored,
+      { ...anchored, targetId: 'target-2', threadId: 'thread-2' },
+    ]);
     expect(envelope.publishing.inlineReviewChunks[0]?.comments).toHaveLength(1);
   });
 

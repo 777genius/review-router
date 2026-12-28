@@ -659,18 +659,37 @@ function keepOpenThreadsInPlace(
   inventory: CurrentLifecycleInventory,
   recurrenceLinks: readonly RecurrenceLink[]
 ): FindingOccurrence[] {
+  const markerCounts = new Map<string, number>();
+  for (const target of inventory.targets) {
+    markerCounts.set(
+      target.trustedMarker,
+      (markerCounts.get(target.trustedMarker) ?? 0) + 1
+    );
+  }
   const openLineages = new Set(
     inventory.targets
-      .filter(isAnchoredOpenThread)
+      .filter(
+        (target) =>
+          isAnchoredOpenThread(target) &&
+          markerCounts.get(target.trustedMarker) === 1
+      )
       .map((target) => target.trustedMarker)
   );
-  const linkedFindings = new Set(
-    recurrenceLinks.map((link) => link.sourceFindingId)
+  const targetById = new Map(
+    inventory.targets.map((target) => [target.targetId, target])
   );
   return occurrences.map((occurrence) =>
     occurrence.placement.kind === FindingPlacementKind.Inline &&
     (openLineages.has(occurrence.lineageId) ||
-      occurrence.sourceFindingIds.some((id) => linkedFindings.has(id)))
+      recurrenceLinks.some((link) => {
+        const target = targetById.get(link.targetId);
+        return (
+          target &&
+          markerCounts.get(target.trustedMarker) === 1 &&
+          target.trustedMarker === occurrence.lineageId &&
+          occurrence.sourceFindingIds.includes(link.sourceFindingId)
+        );
+      }))
       ? {
           ...occurrence,
           placement: {

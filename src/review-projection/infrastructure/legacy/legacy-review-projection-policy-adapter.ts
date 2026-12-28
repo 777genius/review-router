@@ -293,6 +293,9 @@ export class LegacyReviewProjectionPolicyAdapter
         findings.has(candidate.sourceFindingId) ||
         hint.category !== candidate.category ||
         hint.symbolAnchor !== candidate.symbolAnchor ||
+        // PriorLineageHint does not store a suggestion, so we cannot prove
+        // that a current suggestion was present in the previous finding.
+        Boolean(candidate.suggestion?.trim()) ||
         query.priorLineageHints.some(
           (other) => other !== hint && other.active && sameLine(other)
         ) ||

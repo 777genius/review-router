@@ -116,6 +116,41 @@ export async function verifyApprovedOcrBinary(input: {
 export const OCR_BINARY_ASSET_LIMIT_BYTES = 128 * 1024 * 1024;
 const OCR_BINARY_ASSET_DOWNLOAD_TIMEOUT_MS = 120_000;
 
+/** Installed by the managed GitLab runtime image, never selected from user input. */
+const MANAGED_OCR_BINARY = '/usr/local/lib/reviewrouter-managed-ocr';
+const MANAGED_OCR_PROFILE = 'ocr-related-target-v1';
+
+/** An unprivileged review process must not be able to replace any path component. */
+async function installedManagedOcrBinary(): Promise<string | undefined> {
+  try {
+    await fs.lstat(MANAGED_OCR_BINARY);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw error;
+  }
+  for (const component of [
+    '/',
+    '/usr',
+    '/usr/local',
+    '/usr/local/lib',
+    MANAGED_OCR_BINARY,
+  ]) {
+    const info = await fs.lstat(component);
+    const binary = component === MANAGED_OCR_BINARY;
+    if (
+      info.isSymbolicLink() ||
+      info.uid !== 0 ||
+      (info.mode & 0o022) !== 0 ||
+      (binary
+        ? !info.isFile() || (info.mode & 0o7777) !== 0o555
+        : !info.isDirectory())
+    ) {
+      throw new Error('review_action_v2_ocr_installed_binary_untrusted');
+    }
+  }
+  return MANAGED_OCR_BINARY;
+}
+
 export type OcrApprovedBinaryHandle = Readonly<{
   binaryPath: string;
   /** Removes only a downloaded private copy, never an explicit local override. */
@@ -143,6 +178,18 @@ export async function resolveApprovedOcrBinary(input: {
   }
   if (process.platform !== 'linux' || process.arch !== 'x64') {
     throw new Error('review_action_v2_ocr_asset_platform_unsupported');
+  }
+  if (input.approvedAgent.profileRef === MANAGED_OCR_PROFILE) {
+    const installed = await installedManagedOcrBinary();
+    if (installed) {
+      return {
+        binaryPath: await verifyApprovedOcrBinary({
+          ...input,
+          env: { ...env, REVIEWROUTER_OCR_BINARY: installed },
+        }),
+        cleanup: async () => {},
+      };
+    }
   }
   const { packageVersion, binarySha256 } = input.approvedAgent;
   if (

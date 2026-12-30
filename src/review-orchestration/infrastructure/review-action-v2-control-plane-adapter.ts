@@ -1,3 +1,4 @@
+import { validateRelatedTargetReadback } from './related-target-readback';
 import { createHash } from 'crypto';
 import {
   ReviewActionV2Client,
@@ -109,7 +110,10 @@ export class ReviewActionV2ControlPlaneAdapter
   private activeAuthorization: ReviewRunAuthorization | null = null;
   private renewalOverride?: (
     input: Parameters<ReviewActionV2ControlPlanePort['renewAuthorization']>[0]
-  ) => Promise<{ readonly result: ReviewRunRenewResult; readonly serverTime: string }>;
+  ) => Promise<{
+    readonly result: ReviewRunRenewResult;
+    readonly serverTime: string;
+  }>;
 
   constructor(private readonly client: ReviewActionV2Client) {}
 
@@ -142,7 +146,10 @@ export class ReviewActionV2ControlPlaneAdapter
     receipt: ReviewRunAuthorizeResult,
     renewalOverride?: (
       input: Parameters<ReviewActionV2ControlPlanePort['renewAuthorization']>[0]
-    ) => Promise<{ readonly result: ReviewRunRenewResult; readonly serverTime: string }>
+    ) => Promise<{
+      readonly result: ReviewRunRenewResult;
+      readonly serverTime: string;
+    }>
   ): ReviewActionV2ControlPlaneAdapter {
     const snapshot = structuredClone(receipt);
     const authorization = projectReviewRunAuthorization(snapshot);
@@ -181,16 +188,16 @@ export class ReviewActionV2ControlPlaneAdapter
       response = this.renewalOverride
         ? await this.renewalOverride(input)
         : await this.client.executeWithMetadata(
-        ReviewActionV2OperationId.ReviewRunRenew,
-        {
-          authorizationToken: input.authorization.authorizationToken,
-          idempotencyKey: input.idempotencyKey,
-          authorizationId: input.authorization.authorizationId,
-          renewalRequestId: input.renewalRequestId,
-          oidcToken: input.oidcToken,
-          requestedTtlMs: input.requestedTtlMs,
-        },
-        { maxAttempts: 5, retryBaseDelayMs: 5_000 }
+            ReviewActionV2OperationId.ReviewRunRenew,
+            {
+              authorizationToken: input.authorization.authorizationToken,
+              idempotencyKey: input.idempotencyKey,
+              authorizationId: input.authorization.authorizationId,
+              renewalRequestId: input.renewalRequestId,
+              oidcToken: input.oidcToken,
+              requestedTtlMs: input.requestedTtlMs,
+            },
+            { maxAttempts: 5, retryBaseDelayMs: 5_000 }
           );
     } catch (error) {
       throw controlPlaneFailure(error);
@@ -693,8 +700,52 @@ export class ReviewActionV2ControlPlaneAdapter
       requireString(result.executionId, 'execution_supersede_execution_id') !==
       input.execution.executionId
     ) {
-      throw new Error('review_action_v2_execution_supersede_execution_mismatch');
+      throw new Error(
+        'review_action_v2_execution_supersede_execution_mismatch'
+      );
     }
+  }
+
+  async readRelatedTargetAttachedObservation(
+    input: Parameters<
+      NonNullable<
+        ReviewActionV2ControlPlanePort['readRelatedTargetAttachedObservation']
+      >
+    >[0]
+  ): Promise<AcceptedReviewObservation> {
+    const result = await this.client.execute(
+      ReviewActionV2OperationId.ReviewRelatedTargetEvidenceReadbackV1,
+      {
+        authorizationToken: input.authorization.authorizationToken,
+        executionId: input.execution.executionId,
+        workSlotId: input.workSlot.workSlotId,
+        planHash: input.planHash,
+        manifestCanonicalJson: input.manifest.manifestCanonicalJson,
+        manifestKey: input.manifest.manifestKey,
+        providerInvocationKey: input.manifest.providerInvocationKey,
+        providerVoteIdentityHash: input.manifest.providerVoteIdentityHash,
+      },
+      { maxAttempts: 1 }
+    );
+    const verified = validateRelatedTargetReadback({
+      value: result,
+      manifestCanonicalJson: input.manifest.manifestCanonicalJson,
+      executionId: input.execution.executionId,
+      workSlotId: input.workSlot.workSlotId,
+      expectedObservationRefId: input.expectedObservationRefId,
+      maxObservationBytes: input.authorization.limits.maxObservationBytes,
+      maxObservationFindings: input.authorization.limits.maxObservationFindings,
+    });
+    const { relatedTargetContextCanonicalJson: _context, ...observation } =
+      verified;
+    return {
+      ...observation,
+      providerKind: input.workSlot.providerKind,
+      providerInvocationKey: input.manifest.providerInvocationKey,
+      providerVoteIdentityHash: input.manifest.providerVoteIdentityHash,
+      schemaValidated: true,
+      fullyConsumed: true,
+    };
   }
 
   async lookupEvidence(
@@ -810,6 +861,13 @@ export class ReviewActionV2ControlPlaneAdapter
         workSlotId: input.workSlot.workSlotId,
         purpose: 'provider_execution',
         manifestCanonicalJson: input.manifest.manifestCanonicalJson,
+        ...(input.relatedTargetAdmission
+          ? {
+              relatedTargetSemanticPreimage:
+                input.relatedTargetAdmission.semanticPreimage,
+              relatedTargetRuleText: input.relatedTargetAdmission.ruleText,
+            }
+          : {}),
         manifestKey: input.manifest.manifestKey,
         providerInvocationKey: input.manifest.providerInvocationKey,
         providerVoteIdentityHash: input.manifest.providerVoteIdentityHash,
@@ -954,6 +1012,14 @@ export class ReviewActionV2ControlPlaneAdapter
               input.observation.investigationCertificateHash ?? null,
             payloadCanonicalJson: input.observation.payloadCanonicalJson,
             payloadHash: input.observation.payloadHash,
+            ...(input.observation.relatedTargetContextHash !== undefined
+              ? {
+                  relatedTargetContextHash:
+                    input.observation.relatedTargetContextHash,
+                  relatedTargetComparisons:
+                    input.observation.relatedTargetComparisons,
+                }
+              : {}),
             qualityFlags: input.observation.qualityFlags,
             transportAttemptCount: input.observation.transportAttemptCount,
           }
@@ -1754,7 +1820,6 @@ function parsePersistedReviewPlan(
   });
 }
 
-
 function parseUnattachedAcceptedManifests(
   value: unknown,
   slots: readonly RestoredReviewWorkSlot[],
@@ -1818,9 +1883,15 @@ function parseUnattachedAcceptedManifests(
           'restore_provider_invocation_key'
         ),
         providerVoteIdentityHash: slot.providerVoteIdentityHash,
-        observationId: requireString(raw.observationId, 'restore_observation_id'),
+        observationId: requireString(
+          raw.observationId,
+          'restore_observation_id'
+        ),
         payloadHash: requireDigest(raw.payloadHash, 'restore_payload_hash'),
-        sourceLeaseId: requireString(raw.sourceLeaseId, 'restore_source_lease_id'),
+        sourceLeaseId: requireString(
+          raw.sourceLeaseId,
+          'restore_source_lease_id'
+        ),
         sourceFencingToken: requireDecimal(
           raw.sourceFencingToken,
           'restore_source_fencing_token'

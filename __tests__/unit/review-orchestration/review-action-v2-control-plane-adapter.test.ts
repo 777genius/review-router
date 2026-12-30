@@ -1,5 +1,11 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import path from 'node:path';
 import { build as buildBundle } from 'esbuild';
 import profiles from '../../../src/control-plane/review-agent-profiles.json';
@@ -94,88 +100,121 @@ function reviewInvestigationDescriptor(
 }
 
 describe('ReviewActionV2ControlPlaneAdapter', () => {
-
   const oldReaderSource = process.env.REVIEWROUTER_PRE_B_READER_DIR;
   const oldReaderTest = oldReaderSource ? it : it.skip;
-  oldReaderTest('keeps nested restore hints compatible with the actual unchanged pre-B decoder', async () => {
-    if (!oldReaderSource || !path.isAbsolute(oldReaderSource))
-      throw new Error('old_reader_absolute_source_required');
-    const baseline = 'cd2140516d32c10650c1e37f4470d10c767806b2';
-    const adapterPath =
-      'src/review-orchestration/infrastructure/review-action-v2-control-plane-adapter.ts';
-    expect(execFileSync('git', ['rev-parse', 'HEAD'], {
-      cwd: oldReaderSource, encoding: 'utf8',
-    }).trim()).toBe(baseline);
-    expect(execFileSync('git', ['status', '--porcelain=v1', '--', 'src'], {
-      cwd: oldReaderSource, encoding: 'utf8',
-    })).toBe('');
-    const source = readFileSync(path.join(oldReaderSource, adapterPath));
-    expect(createHash('sha1')
-      .update(Buffer.from(`blob ${source.length}\0`))
-      .update(source).digest('hex'))
-      .toBe('3f43384a193b24c38995c0d1b796a99384ce5249');
-    mkdirSync(path.join(process.cwd(), 'tmp'), { recursive: true });
-    const scratch = mkdtempSync(path.join(process.cwd(), 'tmp/old-reader-'));
-    const driver = path.resolve(
-      '__tests__/integration/fixtures/accepted-source-old-reader.ts'
-    );
-    const bundle = path.join(scratch, 'reader.cjs');
-    try {
-      await buildBundle({
-        entryPoints: [driver],
-        outfile: bundle,
-        bundle: true,
-        platform: 'node',
-        target: 'node24',
-        logLevel: 'silent',
-        external: ['tree-sitter', 'tree-sitter-*'],
-        plugins: [{
-          name: 'exact-pre-b-reader',
-          setup(build) {
-            build.onResolve({ filter: /^\.\.\/\.\.\/\.\.\/src\// }, (input) => {
-              if (input.importer !== driver) return undefined;
-              return { path: path.join(oldReaderSource, input.path.slice(9)) + '.ts' };
-            });
-          },
-        }],
-      });
-      const f = unattachedRestoreWireFixture();
-      const run = (value: unknown) => {
-        const input = path.join(scratch, 'input.json');
-        writeFileSync(input, JSON.stringify({
-          authorization: authorizationResponse(),
-          restore: f.response(value),
-          reviewRevisionHash: f.raw.reviewRevisionHash,
-        }), { mode: 0o600 });
-        return spawnSync(process.execPath, [bundle, input], {
-          encoding: 'utf8', timeout: 10_000, maxBuffer: 65_536,
+  oldReaderTest(
+    'keeps nested restore hints compatible with the actual unchanged pre-B decoder',
+    async () => {
+      if (!oldReaderSource || !path.isAbsolute(oldReaderSource))
+        throw new Error('old_reader_absolute_source_required');
+      const baseline = 'cd2140516d32c10650c1e37f4470d10c767806b2';
+      const adapterPath =
+        'src/review-orchestration/infrastructure/review-action-v2-control-plane-adapter.ts';
+      expect(
+        execFileSync('git', ['rev-parse', 'HEAD'], {
+          cwd: oldReaderSource,
+          encoding: 'utf8',
+        }).trim()
+      ).toBe(baseline);
+      expect(
+        execFileSync('git', ['status', '--porcelain=v1', '--', 'src'], {
+          cwd: oldReaderSource,
+          encoding: 'utf8',
+        })
+      ).toBe('');
+      const source = readFileSync(path.join(oldReaderSource, adapterPath));
+      expect(
+        createHash('sha1')
+          .update(Buffer.from(`blob ${source.length}\0`))
+          .update(source)
+          .digest('hex')
+      ).toBe('3f43384a193b24c38995c0d1b796a99384ce5249');
+      mkdirSync(path.join(process.cwd(), 'tmp'), { recursive: true });
+      const scratch = mkdtempSync(path.join(process.cwd(), 'tmp/old-reader-'));
+      const driver = path.resolve(
+        '__tests__/integration/fixtures/accepted-source-old-reader.ts'
+      );
+      const bundle = path.join(scratch, 'reader.cjs');
+      try {
+        await buildBundle({
+          entryPoints: [driver],
+          outfile: bundle,
+          bundle: true,
+          platform: 'node',
+          target: 'node24',
+          logLevel: 'silent',
+          external: ['tree-sitter', 'tree-sitter-*'],
+          plugins: [
+            {
+              name: 'exact-pre-b-reader',
+              setup(build) {
+                build.onResolve(
+                  { filter: /^\.\.\/\.\.\/\.\.\/src\// },
+                  (input) => {
+                    if (input.importer !== driver) return undefined;
+                    return {
+                      path:
+                        path.join(oldReaderSource, input.path.slice(9)) + '.ts',
+                    };
+                  }
+                );
+              },
+            },
+          ],
         });
-      };
-      const accepted = run(f.raw);
-      expect({ status: accepted.status, stderr: accepted.stderr })
-        .toEqual({ status: 0, stderr: '' });
-      const parsed: unknown = JSON.parse(accepted.stdout);
-      expect(parsed).toMatchObject({
-        restored: {
-          executionId: f.raw.executionId,
-          planHash: f.raw.planHash,
-          workSlots: [{ state: RestoredReviewWorkSlotState.Exhausted }],
-          persistedPlan: {
-            planHash: f.raw.persistedPlan.planHash,
-            workSlots: f.raw.persistedPlan.workSlots,
-            acceptedManifests: [],
+        const f = unattachedRestoreWireFixture();
+        const run = (value: unknown) => {
+          const input = path.join(scratch, 'input.json');
+          writeFileSync(
+            input,
+            JSON.stringify({
+              authorization: authorizationResponse(),
+              restore: f.response(value),
+              reviewRevisionHash: f.raw.reviewRevisionHash,
+            }),
+            { mode: 0o600 }
+          );
+          return spawnSync(process.execPath, [bundle, input], {
+            encoding: 'utf8',
+            timeout: 10_000,
+            maxBuffer: 65_536,
+          });
+        };
+        const accepted = run(f.raw);
+        expect({ status: accepted.status, stderr: accepted.stderr }).toEqual({
+          status: 0,
+          stderr: '',
+        });
+        const parsed: unknown = JSON.parse(accepted.stdout);
+        expect(parsed).toMatchObject({
+          restored: {
+            executionId: f.raw.executionId,
+            planHash: f.raw.planHash,
+            workSlots: [{ state: RestoredReviewWorkSlotState.Exhausted }],
+            persistedPlan: {
+              planHash: f.raw.persistedPlan.planHash,
+              workSlots: f.raw.persistedPlan.workSlots,
+              acceptedManifests: [],
+            },
           },
-        },
-      });
-      expect(parsed).not.toHaveProperty('restored.persistedPlan.unattachedAcceptedManifests');
-      const rejected = run({ ...f.raw, unattachedAcceptedManifests: [f.hint] });
-      expect({ status: rejected.status, stderr: rejected.stderr })
-        .toEqual({ status: 1, stderr: 'review_action_v2_canonical_json_fields_invalid' });
-    } finally {
-      rmSync(scratch, { recursive: true, force: true });
-    }
-  }, 30_000);
-
+        });
+        expect(parsed).not.toHaveProperty(
+          'restored.persistedPlan.unattachedAcceptedManifests'
+        );
+        const rejected = run({
+          ...f.raw,
+          unattachedAcceptedManifests: [f.hint],
+        });
+        expect({ status: rejected.status, stderr: rejected.stderr }).toEqual({
+          status: 1,
+          stderr: 'review_action_v2_canonical_json_fields_invalid',
+        });
+      } finally {
+        rmSync(scratch, { recursive: true, force: true });
+      }
+    },
+    30_000
+  );
 
   it('rejects a different numeric repository before git reads or control-plane effects', async () => {
     const execute = jest.fn();
@@ -283,12 +322,18 @@ describe('ReviewActionV2ControlPlaneAdapter', () => {
 
   it('continues a verified restored receipt without creating a new run', () => {
     const execute = jest.fn();
-    const receipt = { ...authorizationResponse(), status: ReviewRunAuthorizationResultStatus.Restored };
-    const adapter = ReviewActionV2ControlPlaneAdapter.fromExistingAuthorizationReceipt(
-      { execute } as unknown as ReviewActionV2Client,
-      receipt
+    const receipt = {
+      ...authorizationResponse(),
+      status: ReviewRunAuthorizationResultStatus.Restored,
+    };
+    const adapter =
+      ReviewActionV2ControlPlaneAdapter.fromExistingAuthorizationReceipt(
+        { execute } as unknown as ReviewActionV2Client,
+        receipt
+      );
+    expect(adapter.currentAuthorization()).toEqual(
+      projectReviewRunAuthorization(receipt)
     );
-    expect(adapter.currentAuthorization()).toEqual(projectReviewRunAuthorization(receipt));
     expect(execute).not.toHaveBeenCalled();
   });
 
@@ -419,9 +464,12 @@ describe('ReviewActionV2ControlPlaneAdapter', () => {
         },
       };
     });
-    const adapter = ReviewActionV2ControlPlaneAdapter.fromExistingAuthorizationReceipt(
-      { executeWithMetadata } as unknown as ReviewActionV2Client, authorizationResponse(), renew
-    );
+    const adapter =
+      ReviewActionV2ControlPlaneAdapter.fromExistingAuthorizationReceipt(
+        { executeWithMetadata } as unknown as ReviewActionV2Client,
+        authorizationResponse(),
+        renew
+      );
     const result = await adapter.renewAuthorization(renewalInput());
     expect(result.authorization.authorizationToken).toBe('new-scoped-token');
     expect(result.validForMsAtResponse).toBeLessThanOrEqual(7_200_000 - 20);
@@ -436,29 +484,33 @@ describe('ReviewActionV2ControlPlaneAdapter', () => {
     [{ mutationEpoch: '2' }, 'epoch_mismatch'],
     [{ status: ReviewRunAuthorizationResultStatus.Denied }, 'denied'],
     [{ expiresAt: '2026-07-22T12:00:00.000Z' }, 'expiry_invalid'],
-  ] as const)('rejects invalid provider-specific renewal %p', async (changes, reason) => {
-    const result = {
-      status: ReviewRunAuthorizationResultStatus.Renewed,
-      authorizationId: authorization.authorizationId,
-      authorizationToken: 'new-scoped-token',
-      mutationEpoch: authorization.mutationEpoch,
-      expiresAt: '2026-07-22T14:00:00.000Z',
-      ...changes,
-    };
-    const adapter = ReviewActionV2ControlPlaneAdapter.fromExistingAuthorizationReceipt(
-      {} as ReviewActionV2Client,
-      authorizationResponse(),
-      async () => ({
-        serverTime: '2026-07-22T12:00:00.000Z',
-        result: result as never,
-      })
-    );
-    const original = adapter.currentAuthorization();
-    await expect(adapter.renewAuthorization(renewalInput())).rejects.toThrow(
-      `review_action_v2_authorization_renew_${reason}`
-    );
-    expect(adapter.currentAuthorization()).toEqual(original);
-  });
+  ] as const)(
+    'rejects invalid provider-specific renewal %p',
+    async (changes, reason) => {
+      const result = {
+        status: ReviewRunAuthorizationResultStatus.Renewed,
+        authorizationId: authorization.authorizationId,
+        authorizationToken: 'new-scoped-token',
+        mutationEpoch: authorization.mutationEpoch,
+        expiresAt: '2026-07-22T14:00:00.000Z',
+        ...changes,
+      };
+      const adapter =
+        ReviewActionV2ControlPlaneAdapter.fromExistingAuthorizationReceipt(
+          {} as ReviewActionV2Client,
+          authorizationResponse(),
+          async () => ({
+            serverTime: '2026-07-22T12:00:00.000Z',
+            result: result as never,
+          })
+        );
+      const original = adapter.currentAuthorization();
+      await expect(adapter.renewAuthorization(renewalInput())).rejects.toThrow(
+        `review_action_v2_authorization_renew_${reason}`
+      );
+      expect(adapter.currentAuthorization()).toEqual(original);
+    }
+  );
 
   it('recovers renewal after two HTML530 responses using the same request frame', async () => {
     const input = renewalInput();
@@ -1388,6 +1440,83 @@ describe('ReviewActionV2ControlPlaneAdapter', () => {
     }
   );
 
+  it('restores attached V2 evidence only when context, payload and slot identity agree', async () => {
+    const context = canonicalJson({ targets: [], version: 1 });
+    const payload = canonicalJson({
+      normalizedFindings: [],
+      normalizedLifecycleRevalidations: [],
+      payloadVersion: 2,
+    });
+    const observationId = 'observation-r01';
+    const observationRefId =
+      'obsref:' +
+      hash(
+        canonicalJson({
+          executionId: execution.executionId,
+          observationId,
+          workSlotId: workSlot.workSlotId,
+        })
+      );
+    const result = {
+      status: 'accepted',
+      observationId,
+      observationRefId,
+      canonicalContext: context,
+      contextHash: hash('rr.related-target-context.v1\0' + context),
+      payloadCanonicalJson: payload,
+      payloadHash: hash(payload),
+      byteCount: Buffer.byteLength(payload),
+      findingCount: 0,
+      actualModel: 'test-model',
+      qualityFlags: [],
+      transportAttemptCount: 1,
+      eligibilityPolicyVersion: 'eligibility.v1',
+    };
+    const execute = jest.fn().mockResolvedValue(result);
+    const manifest = {
+      ...providerManifest,
+      manifestCanonicalJson: canonicalJson({
+        manifestVersion: 2,
+        relatedTargetContextCanonicalJson: context,
+      }),
+    };
+    const observation = await createAdapter(
+      execute
+    ).readRelatedTargetAttachedObservation({
+      authorization,
+      execution,
+      workSlot,
+      planHash: execution.restoredExecution.planHash,
+      manifest,
+      expectedObservationRefId: observationRefId,
+    });
+    expect(observation).toMatchObject({
+      observationId,
+      payloadHash: result.payloadHash,
+      relatedTargetContextHash: result.contextHash,
+    });
+    expect(execute).toHaveBeenCalledWith(
+      ReviewActionV2OperationId.ReviewRelatedTargetEvidenceReadbackV1,
+      expect.objectContaining({
+        executionId: execution.executionId,
+        workSlotId: workSlot.workSlotId,
+        manifestCanonicalJson: manifest.manifestCanonicalJson,
+      }),
+      { maxAttempts: 1 }
+    );
+    execute.mockResolvedValue({ ...result, contextHash: '0'.repeat(64) });
+    await expect(
+      createAdapter(execute).readRelatedTargetAttachedObservation({
+        authorization,
+        execution,
+        workSlot,
+        planHash: execution.restoredExecution.planHash,
+        manifest,
+        expectedObservationRefId: observationRefId,
+      })
+    ).rejects.toThrow('review_related_target_readback_invalid');
+  });
+
   it('parses replay-required evidence and commits its target proof', async () => {
     const payloadCanonicalJson = canonicalJson({ findings: [] });
     const replayPlanCanonicalJson = canonicalJson({ planVersion: 1 });
@@ -1795,7 +1924,9 @@ describe('ReviewActionV2ControlPlaneAdapter', () => {
       authorization,
       reviewRevisionHash: startInput.reviewRevisionHash,
     });
-    expect(restored?.persistedPlan?.unattachedAcceptedManifests).toEqual([f.hint]);
+    expect(restored?.persistedPlan?.unattachedAcceptedManifests).toEqual([
+      f.hint,
+    ]);
     expect(restored?.planHash).toBe(f.raw.planHash);
     expect(restored?.persistedPlan?.assignmentManifestCanonicalJson).toBeNull();
     expect(restored?.persistedPlan?.acceptedManifests).toEqual([]);
@@ -1810,7 +1941,10 @@ describe('ReviewActionV2ControlPlaneAdapter', () => {
     const f = unattachedRestoreWireFixture();
     const withHint = (hint: unknown) => ({
       ...f.raw,
-      persistedPlan: { ...f.raw.persistedPlan, unattachedAcceptedManifests: [hint] },
+      persistedPlan: {
+        ...f.raw.persistedPlan,
+        unattachedAcceptedManifests: [hint],
+      },
     });
     const invalid = [
       withHint({ ...f.hint, extra: true }),
@@ -1839,10 +1973,12 @@ describe('ReviewActionV2ControlPlaneAdapter', () => {
     const adapter = createAdapter(execute);
     for (const raw of invalid) {
       execute.mockResolvedValueOnce(f.response(raw));
-      await expect(adapter.restoreExecution({
-        authorization,
-        reviewRevisionHash: startInput.reviewRevisionHash,
-      })).rejects.toThrow();
+      await expect(
+        adapter.restoreExecution({
+          authorization,
+          reviewRevisionHash: startInput.reviewRevisionHash,
+        })
+      ).rejects.toThrow();
     }
     expect(execute).toHaveBeenCalledTimes(invalid.length);
   });
@@ -1870,7 +2006,9 @@ describe('ReviewActionV2ControlPlaneAdapter', () => {
       reviewRevisionHash: startInput.reviewRevisionHash,
     };
     const restored = await adapter.restoreExecution(input);
-    expect(restored?.persistedPlan?.unattachedAcceptedManifests).toEqual([f.hint]);
+    expect(restored?.persistedPlan?.unattachedAcceptedManifests).toEqual([
+      f.hint,
+    ]);
     execute.mockResolvedValueOnce(
       f.response({
         ...raw,
@@ -2055,6 +2193,27 @@ describe('ReviewActionV2ControlPlaneAdapter', () => {
       status: ReviewInvocationLeaseAcquireOutcomeStatus.Acquired,
       lease: baseLease,
     });
+  });
+
+  it('forwards the related-target admission preimage and exact rule bytes', async () => {
+    const execute = jest
+      .fn()
+      .mockResolvedValue({ status: ReviewInvocationLeaseResultStatus.Busy });
+    await createAdapter(execute).acquireInvocationLease({
+      ...leaseAcquireInput(),
+      relatedTargetAdmission: {
+        semanticPreimage: '{"contract":"ocr-semantic-identity.v1"}',
+        ruleText: '{"rules":[]}',
+      },
+    });
+    expect(execute).toHaveBeenCalledWith(
+      ReviewActionV2OperationId.ReviewInvocationLeaseAcquire,
+      expect.objectContaining({
+        relatedTargetSemanticPreimage:
+          '{"contract":"ocr-semantic-identity.v1"}',
+        relatedTargetRuleText: '{"rules":[]}',
+      })
+    );
   });
 
   it('maps atomic input_stale rejection separately from attempts and lifecycle failure', async () => {
@@ -2301,6 +2460,47 @@ describe('ReviewActionV2ControlPlaneAdapter', () => {
         completionStatus: 'success',
         contextDependencyAttestationId: null,
         contextDependencyAttestationHash: null,
+      })
+    );
+  });
+
+  it('forwards the related-target evidence matrix with its bound context hash', async () => {
+    const execute = jest.fn().mockResolvedValue({
+      status: ReviewEvidenceCommitResultStatus.Accepted,
+      observationId: 'observation-1',
+      eligibilityPolicyVersion: 't0-v1',
+    });
+    const matrix = [
+      {
+        findingIndex: 0,
+        targetId: 'rrt_0123456789abcdef',
+        verdict: 'same' as const,
+      },
+    ];
+    await createAdapter(execute).commitEvidence({
+      authorization,
+      idempotencyKey: 'idem:commit:r01',
+      lease: baseLease,
+      ownerIdHash: hash('owner'),
+      observation: {
+        payloadCanonicalJson: '{"findings":[]}',
+        payloadHash: hash('{"findings":[]}'),
+        byteCount: 15,
+        findingCount: 1,
+        actualModel: 'gpt-test',
+        qualityFlags: [],
+        transportAttemptCount: 1,
+        schemaValidated: true,
+        fullyConsumed: true,
+        relatedTargetContextHash: hash('context'),
+        relatedTargetComparisons: matrix,
+      },
+    });
+    expect(execute).toHaveBeenCalledWith(
+      ReviewActionV2OperationId.ReviewEvidenceCommit,
+      expect.objectContaining({
+        relatedTargetContextHash: hash('context'),
+        relatedTargetComparisons: matrix,
       })
     );
   });
@@ -2847,14 +3047,16 @@ function unattachedRestoreWireFixture() {
     planHash: startInput.planHash,
     reviewRevisionHash: startInput.reviewRevisionHash,
     state: RestoredReviewExecutionState.Running,
-    workSlots: [{
-      workSlotId: workSlot.workSlotId,
-      state: RestoredReviewWorkSlotState.Exhausted,
-      required: workSlot.required,
-      providerVoteIdentityHash: workSlot.providerVoteIdentityHash,
-      activeLeaseId: null,
-      acceptedObservationRefId: null,
-    }],
+    workSlots: [
+      {
+        workSlotId: workSlot.workSlotId,
+        state: RestoredReviewWorkSlotState.Exhausted,
+        required: workSlot.required,
+        providerVoteIdentityHash: workSlot.providerVoteIdentityHash,
+        activeLeaseId: null,
+        acceptedObservationRefId: null,
+      },
+    ],
     persistedPlan: {
       planHash: startInput.planHash,
       assignmentManifestVersion: null,

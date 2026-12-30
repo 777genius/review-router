@@ -421,6 +421,7 @@ export interface ReviewProjectionSnapshotFacts {
 }
 
 export interface ReviewProjectionEnvelopeV1 {
+  readonly relatedTargetSourceLedger?: readonly import('./related-target-pairs').RelatedTargetSourceLedgerEntry[];
   readonly envelopeVersion: ReviewProjectionEnvelopeVersion.V1;
   readonly projectionPolicyVersion: string;
   readonly authoritativeObservationIds: readonly string[];

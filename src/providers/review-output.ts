@@ -1,6 +1,11 @@
 import { Finding, ProviderLifecycleRevalidation } from '../types';
+import { buildCodexRelatedReviewOutputSchema } from '../control-plane/generated/review-action-v2/review-codex-related-output-schema';
 
-export function buildReviewFindingsSchema(): unknown {
+export function buildReviewFindingsSchema(
+  relatedTargetIds?: readonly string[]
+): unknown {
+  if (relatedTargetIds !== undefined)
+    return buildCodexRelatedReviewOutputSchema(relatedTargetIds);
   return {
     type: 'object',
     additionalProperties: false,
@@ -97,9 +102,22 @@ export function parseReviewFindingsStrict(
 
 export function parseReviewOutputStrict(
   content: string,
-  providerLabel: string
+  providerLabel: string,
+  expectedRelatedTargetIds?: readonly string[]
 ): ParsedReviewOutput {
+  if (expectedRelatedTargetIds !== undefined)
+    validateRelatedTargetIds(expectedRelatedTargetIds);
   const parsed = parseReviewJson(content, providerLabel);
+  if (
+    expectedRelatedTargetIds !== undefined &&
+    (!parsed ||
+      typeof parsed !== 'object' ||
+      Array.isArray(parsed) ||
+      Object.keys(parsed).sort().join(',') !== 'findings,revalidations' ||
+      !Array.isArray((parsed as { revalidations?: unknown }).revalidations) ||
+      (parsed as { revalidations: unknown[] }).revalidations.length !== 0)
+  )
+    throw new Error('review_related_target_output_invalid');
   const findings = Array.isArray(parsed)
     ? parsed
     : (parsed as { findings?: unknown })?.findings;
@@ -163,6 +181,32 @@ export function parseReviewOutputStrict(
 
     if (typeof raw.suggestion === 'string' && raw.suggestion.trim()) {
       finding.suggestion = raw.suggestion;
+    }
+
+    if (expectedRelatedTargetIds !== undefined) {
+      const rows = raw.related_target_comparisons;
+      if (
+        !Array.isArray(rows) ||
+        rows.length !== expectedRelatedTargetIds.length
+      )
+        throw new Error('review_related_target_matrix_invalid');
+      finding.relatedTargetComparisons = rows.map((value, i) => {
+        if (!value || typeof value !== 'object' || Array.isArray(value))
+          throw new Error('review_related_target_matrix_invalid');
+        const row = value as Record<string, unknown>;
+        if (
+          Object.keys(row).sort().join(',') !== 'target_id,verdict' ||
+          row.target_id !== expectedRelatedTargetIds[i] ||
+          (row.verdict !== 'same' &&
+            row.verdict !== 'different' &&
+            row.verdict !== 'uncertain')
+        )
+          throw new Error('review_related_target_matrix_invalid');
+        return Object.freeze({
+          targetId: expectedRelatedTargetIds[i],
+          verdict: row.verdict,
+        });
+      });
     }
 
     return finding;
@@ -291,4 +335,9 @@ function parseRevalidationEvidence(value: unknown): Array<{
   }
 
   return evidence;
+}
+
+function validateRelatedTargetIds(ids: readonly string[]): void {
+  // Keep target bounds and ordering authoritative in the generated contract.
+  buildCodexRelatedReviewOutputSchema(ids);
 }

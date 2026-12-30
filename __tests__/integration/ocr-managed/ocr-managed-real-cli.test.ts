@@ -1,4 +1,5 @@
 import { createCapturedReviewSkills } from '../../../src/control-plane/generated/review-action-v2/review-skills-contract';
+import { canonicalJson } from '../../../src/review-investigation/domain/canonical-json';
 import { type ReviewSkillsExecutionInput } from '../../../src/review-skills/review-skills';
 import {
   materializeReviewSkillsWithDiagnostics,
@@ -218,6 +219,7 @@ interface ScriptedRequest {
 interface ScriptedStubScript {
   /** Findings returned by the first main-task turn (0 = task_done at once). */
   readonly nComments: number;
+  readonly relatedTargetId?: string;
   readonly contentLen: number;
   readonly filterMode:
     | 'approve'
@@ -390,6 +392,16 @@ function startScriptedStub(script: ScriptedStubScript): Promise<{
                         path: 'calc.ts',
                         content: harnessCommentContent(i, script.contentLen),
                         severity: 'high',
+                        ...(script.relatedTargetId
+                          ? {
+                              related_target_comparisons: [
+                                {
+                                  target_id: script.relatedTargetId,
+                                  verdict: 'same',
+                                },
+                              ],
+                            }
+                          : {}),
                       })
                     ),
                   },
@@ -649,6 +661,34 @@ async function runScriptedScenario(input: {
       profileRef: 'ocr-managed-v1',
       run,
       bridge,
+      ...(input.script.relatedTargetId
+        ? {
+            relatedTargetContext: async () => {
+              const targetId = input.script.relatedTargetId!;
+              const canonicalContext = canonicalJson({
+                version: 1,
+                lifecycleStateHash: 'a'.repeat(64),
+                targets: [{ targetId }],
+              });
+              return {
+                canonicalContext,
+                contextHash: 'b'.repeat(64),
+                targets: [
+                  {
+                    targetId,
+                    path: 'calc.ts',
+                    line: 1,
+                    title: 'Wrong arithmetic',
+                    message: 'Use addition.',
+                    fingerprint: 'c'.repeat(24),
+                    threadStateHash: 'd'.repeat(64),
+                    parentUpdatedAt: '2026-01-01T00:00:00.000Z',
+                  },
+                ],
+              };
+            },
+          }
+        : {}),
       limits: {
         requestTimeoutSec: 600,
         ...(input.maxTokens !== undefined
@@ -704,6 +744,7 @@ async function runScriptedScenario(input: {
     const prepared = await adapter.prepare({
       workSlot: planned.assignments[0].workSlot,
       attemptOrdinal: 1,
+      ...(input.script.relatedTargetId ? { executionId: 'execution-1' } : {}),
     });
     let observation: ReviewObservationPayload | undefined;
     let rejection: unknown;
@@ -811,10 +852,12 @@ async function runScriptedScenario(input: {
       ...(firstRejection !== undefined ? { firstRejection } : {}),
       reopened,
       previewSelectedPaths: prepared.previewSelectedPaths,
-      previewCoveragePaths: prepared.coverageManifest.paths.map(({ path, kind }) => ({
-        path,
-        kind,
-      })),
+      previewCoveragePaths: prepared.coverageManifest.paths.map(
+        ({ path, kind }) => ({
+          path,
+          kind,
+        })
+      ),
       requests: stub.requests,
       maxInFlight: stub.maxInFlight,
       resultRaw,
@@ -913,7 +956,10 @@ describeHarness(
         const repo = path.join(workspace, `baseline-policy-${skillsKind}`);
         fs.mkdirSync(repo);
         git(repo, 'init', '-q');
-        fs.writeFileSync(path.join(repo, 'calc.ts'), 'export const value = 1;\n');
+        fs.writeFileSync(
+          path.join(repo, 'calc.ts'),
+          'export const value = 1;\n'
+        );
         git(repo, 'add', '.');
         git(repo, 'commit', '-qm', 'base');
         const baseSha = git(repo, 'rev-parse', 'HEAD').trim();
@@ -1527,6 +1573,33 @@ describeHarness(
     // accept usable findings with context_inspection_incomplete +
     // provider_warning. The assertions below could not pass against that state.
     // ------------------------------------------------------------------
+    it('carries related-target comparisons through the actual native CLI into evidence', async () => {
+      const targetId = 'rrt_0123456789abcdef';
+      const scenario = await runScriptedScenario({
+        workspace,
+        checkoutRoot,
+        script: {
+          nComments: 1,
+          contentLen: 300,
+          filterMode: 'approve',
+          relatedTargetId: targetId,
+        },
+      });
+      expect(scenario.rejection).toBeUndefined();
+      expect(scenario.observation?.relatedTargetComparisons).toEqual([
+        { findingIndex: 0, targetId, verdict: 'same' },
+      ]);
+      const payload = JSON.parse(scenario.observation!.payloadCanonicalJson);
+      expect(payload.normalizedFindings[0].relatedTargetComparisons).toEqual([
+        { targetId, verdict: 'same' },
+      ]);
+      expect(
+        scenario.requests.some((request) =>
+          request.inputText.includes('ReviewRouter related-target-context.v1')
+        )
+      ).toBe(true);
+    }, 120_000);
+
     it('round-2 prompt overflow stops locally: partial findings preserved with no inference past the overflow', async () => {
       // --max-tokens 3000 puts the second-round prompt (base ~1313 tokens +
       // confirmed-findings block ~1640 tokens = ~2950) over the 80% budget while

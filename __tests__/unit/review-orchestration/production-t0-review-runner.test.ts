@@ -1,3 +1,7 @@
+import { relatedTargetContextExtensionV1 } from '../../../src/control-plane/generated/review-action-v2/provider-invocation-manifest-v2';
+import { relatedTargetCodexContextExtensionV1 } from '../../../src/control-plane/generated/review-action-v2/provider-invocation-manifest-v3';
+import { relatedTargetAgentCapabilityDigestsV1 } from '../../../src/control-plane/generated/review-action-v2/review-related-target-capability-digests';
+import { reviewActionV2PublishedSchemaDigest } from '../../../src/control-plane/generated/review-action-v2/review-action-v2';
 import { CONTEXT_TOOLS_PLAN_ENV } from '../../../src/context-tools/contract';
 import type { AccountGatewayReviewerRuntime } from '../../../src/codex-oauth/account-gateway-reviewer-session';
 import { reviewerRuntimeConfig } from '../../../src/codex-oauth/account-gateway-reviewer-session';
@@ -74,6 +78,7 @@ import {
   planAssignments,
   assertLegacyReviewPlanRestorable,
   selectLegacyLifecycleTargets,
+  assertRequiredLifecycleCoverage,
   resolveProductionContextGatewayPolicyVersion,
   resolveProductionContextGatewaySessionFactoryOptions,
   resolveT0AttemptBudget,
@@ -603,7 +608,10 @@ describe('ProductionT0ReviewRunner policy', () => {
                 ({
                   promptTargets: [],
                   revalidationTargets: [],
-                  inventory: { lifecycleStateHash: '8'.repeat(64), targets: [] },
+                  inventory: {
+                    lifecycleStateHash: '8'.repeat(64),
+                    targets: [],
+                  },
                 }) as never,
               loadCurrent: async () => {
                 throw new Error('unexpected-lifecycle-read');
@@ -882,12 +890,22 @@ describe('ProductionT0ReviewRunner policy', () => {
           { concurrencyGroupId: 'shared-allocation', maxParallel: 2 },
         ],
       };
+      const testV3 =
+        engineKinds.length === 2 &&
+        engineKinds[0] === 'codex' &&
+        engineKinds[1] === 'ocr';
       const admitted = authorization(8);
       admitted.facts = {
         ...admitted.facts,
         baseSha,
         mergeBaseSha: baseSha,
         headSha,
+        ...(testV3
+          ? {
+              selectedProtocolVersion: 'review_action_v2',
+              schemaDigest: reviewActionV2PublishedSchemaDigest,
+            }
+          : {}),
         providerVoteLanes: reviewers.map((reviewer) => ({
           providerKind:
             reviewer.agentProfile.agentKind === 'ocr'
@@ -916,6 +934,34 @@ describe('ProductionT0ReviewRunner policy', () => {
         ...contextPlanPreimage,
         planDigest: `sha256:${createHash('sha256').update(canonicalJson(contextPlanPreimage)).digest('hex')}`,
       });
+      const v3Capability = {
+        version: 3,
+        schemaDigest: reviewActionV2PublishedSchemaDigest,
+        producerReleaseId: admitted.producerReleaseId,
+        lanes: reviewers
+          .map((reviewer) => {
+            const kind = reviewer.agentProfile.agentKind as 'ocr' | 'codex';
+            const extension =
+              kind === 'ocr'
+                ? relatedTargetContextExtensionV1
+                : relatedTargetCodexContextExtensionV1;
+            return {
+              providerVoteIdentityHash: reviewer.providerVoteIdentityHash,
+              agentKind: kind,
+              profileRef: reviewer.agentProfile.profileRef,
+              packageVersion: reviewer.agentProfile.packageVersion,
+              binarySha256: reviewer.agentProfile.binarySha256,
+              capabilityContract: `${kind}-related-target.v1`,
+              capabilityDigest: relatedTargetAgentCapabilityDigestsV1[kind],
+              manifestVersion: kind === 'ocr' ? 2 : 3,
+              manifestExtensionId: extension.extensionId,
+              manifestCanonicalizerDigest: extension.canonicalizerDigest,
+            };
+          })
+          .sort((a, b) =>
+            a.providerVoteIdentityHash.localeCompare(b.providerVoteIdentityHash)
+          ),
+      };
       const parentRuntime = parseAdmittedRuntimeConfig({
         protocolVersion: 1,
         configVersion: 1,
@@ -932,6 +978,13 @@ describe('ProductionT0ReviewRunner policy', () => {
           REVIEW_ROUTER_MEMORY_ENABLED: String(memoryEnabled),
           BATCH_MAX_FILES: '1',
           REVIEW_ROUTER_REVIEWER_PLAN_JSON: JSON.stringify(reviewerPlan),
+          ...(testV3
+            ? {
+                REVIEW_ROUTER_RELATED_TARGET_CONTEXT_REQUIRED: '1',
+                REVIEW_ROUTER_RELATED_TARGET_CONTEXT_CAPABILITY_JSON:
+                  canonicalJson(v3Capability),
+              }
+            : {}),
           ...(selectedTools
             ? { [CONTEXT_TOOLS_PLAN_ENV]: contextPlanJson }
             : {}),
@@ -1013,6 +1066,46 @@ describe('ProductionT0ReviewRunner policy', () => {
           );
         throw new Error('unexpected-memory-request');
       });
+      const originalCodexPrepare =
+        CodexReviewInvocationAdapter.prototype.prepare;
+      const rejectIssuer = jest
+        .spyOn(ReviewActionV2Client.prototype, 'execute')
+        .mockRejectedValue(new Error('test_release_unqualified'));
+      const verifyInjection = jest
+        .spyOn(CodexReviewInvocationAdapter.prototype, 'prepare')
+        .mockImplementation(async function (
+          this: CodexReviewInvocationAdapter,
+          request
+        ) {
+          if (!testV3) return originalCodexPrepare.call(this, request);
+          const context = (
+            this as unknown as {
+              relatedTargetContext?: {
+                issue: (input: {
+                  executionId: string;
+                  workSlotId: string;
+                  assignedPaths: string[];
+                }) => Promise<unknown>;
+                profile: { profileRef: string };
+              };
+            }
+          ).relatedTargetContext;
+          expect(context?.profile.profileRef).toBe(
+            reviewers[0].agentProfile.profileRef
+          );
+          expect(context?.issue).toEqual(expect.any(Function));
+          await expect(
+            originalCodexPrepare.call(this, {
+              ...request,
+              executionId: 'test-execution',
+            })
+          ).rejects.toThrow('test_release_unqualified');
+          expect(rejectIssuer).toHaveBeenCalled();
+          expect(
+            CodexProvider.prototype.prepareInvocation
+          ).not.toHaveBeenCalled();
+          throw boundary;
+        });
       const spies = [
         jest
           .spyOn(GitHubActionsOidcTokenProvider.prototype, 'requestToken')
@@ -1028,6 +1121,7 @@ describe('ProductionT0ReviewRunner policy', () => {
           .spyOn(FreshGitHubLifecycleInventory.prototype, 'loadForPrompt')
           .mockResolvedValue({
             promptTargets: [],
+            revalidationTargets: [],
             inventory: { lifecycleStateHash: '8'.repeat(64), targets: [] },
           } as never),
         jest
@@ -1308,6 +1402,8 @@ describe('ProductionT0ReviewRunner policy', () => {
       } finally {
         execute.mockRestore();
         spies.forEach((spy) => spy.mockRestore());
+        verifyInjection.mockRestore();
+        rejectIssuer.mockRestore();
         process.env = previousEnv;
         fs.rmSync(root, { recursive: true, force: true });
       }
@@ -2279,6 +2375,46 @@ process.stdin.once('data', () => {
     },
     15_000
   );
+
+  it('requires admitted lifecycle coverage for R01 targets', () => {
+    const input = { required: true, mode: 'resolve' as const, targetCount: 1 };
+    expect(() =>
+      assertRequiredLifecycleCoverage({ ...input, capability: undefined })
+    ).toThrow('review_related_context_lifecycle_capability_required');
+    expect(() =>
+      assertRequiredLifecycleCoverage({
+        ...input,
+        capability: { extensionId: 'lifecycle-verification.v2' },
+      })
+    ).not.toThrow();
+    expect(() =>
+      assertRequiredLifecycleCoverage({
+        ...input,
+        capability: { extensionId: 'lifecycle-verification.v1' },
+      })
+    ).toThrow('review_related_context_lifecycle_capability_required');
+    expect(() =>
+      assertRequiredLifecycleCoverage({
+        ...input,
+        targetCount: 0,
+        capability: undefined,
+      })
+    ).not.toThrow();
+    expect(() =>
+      assertRequiredLifecycleCoverage({
+        ...input,
+        mode: 'off',
+        capability: undefined,
+      })
+    ).not.toThrow();
+    expect(() =>
+      assertRequiredLifecycleCoverage({
+        ...input,
+        required: false,
+        capability: undefined,
+      })
+    ).not.toThrow();
+  });
 
   it('treats providerRetries as the total provider attempt budget', () => {
     expect(resolveT0AttemptBudget(3, 10)).toBe(3);

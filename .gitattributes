@@ -3,3 +3,6 @@
 action-dist/conflict-runtime.cjs whitespace=-blank-at-eol linguist-generated=true
 dist/index.js whitespace=-blank-at-eol linguist-generated=true
 dist/single-t0-plan.js whitespace=-blank-at-eol linguist-generated=true
+
+# Patch context prefixes are part of the upstream diff format.
+tools/ocr/patches/*.patch whitespace=-blank-at-eol,-space-before-tab

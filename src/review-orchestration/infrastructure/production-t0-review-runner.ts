@@ -1,3 +1,4 @@
+import { RELATED_TARGET_REQUIRED_ENV } from './related-target-requirement';
 import { confirmedProviderFailure } from '../../review-execution/domain/provider-failure';
 import { confirmedProviderQuota } from '../../review-execution/domain/provider-quota';
 import type { AccountGatewayReviewerRuntime } from '../../codex-oauth/account-gateway-reviewer-session';
@@ -75,6 +76,10 @@ import {
   applyControlPlaneRuntimeConfig,
 } from '../../control-plane/runtime-config';
 import { ReviewActionV2Client } from '../../control-plane/review-action-v2-client';
+import {
+  createRelatedTargetContextReader,
+  RELATED_TARGET_CAPABILITY_ENV,
+} from './related-target-capability';
 import { readApprovedReviewAgent } from '../../control-plane/approved-review-agent';
 import {
   readAdmittedGatewayCodexModelSettings,
@@ -852,6 +857,7 @@ export class ProductionT0ReviewRunner implements CodexOAuthV2ReviewRunnerPort {
           )
         : undefined;
       let lifecycleOutputInvalid = false;
+      let finalRelatedTargetAssignmentHash: string | undefined;
       const prepareLane = async (
         input: ProductionRunnerInput,
         reviewer?: ReviewReviewerPlanReviewerV1,
@@ -1223,6 +1229,14 @@ export class ProductionT0ReviewRunner implements CodexOAuthV2ReviewRunnerPort {
                     modelDispatchCapability
                   )
                 : undefined;
+            assertRequiredLifecycleCoverage({
+              required:
+                admittedRuntime?.runtimeEnv[RELATED_TARGET_REQUIRED_ENV] ===
+                '1',
+              mode: config.reviewThreadLifecycle,
+              targetCount: initialLifecycle.revalidationTargets?.length ?? 1,
+              capability: lifecycleCapability,
+            });
             let planned = planOcrReviewAssignments({
               ...(modelDispatchCapability ? { attemptBudget: 1 } : {}),
               prDescriptionEnabled: prDescription !== undefined,
@@ -1290,6 +1304,37 @@ export class ProductionT0ReviewRunner implements CodexOAuthV2ReviewRunnerPort {
                 finalPlan
               ),
             };
+            const relatedTargetContext = createRelatedTargetContextReader({
+              capabilityJson:
+                admittedRuntime?.runtimeEnv[RELATED_TARGET_CAPABILITY_ENV],
+              required:
+                admittedRuntime?.runtimeEnv[RELATED_TARGET_REQUIRED_ENV],
+              authorization,
+              binarySha256: approvedOcrAgent.binarySha256,
+              assignmentHash: () => {
+                if (!finalRelatedTargetAssignmentHash)
+                  throw new Error(
+                    'review_related_context_assignment_unavailable'
+                  );
+                return finalRelatedTargetAssignmentHash;
+              },
+              ...(reviewerPlan && reviewer
+                ? {
+                    currentVote: reviewer.providerVoteIdentityHash,
+                    agentKind: 'ocr',
+                    expectedReviewers: reviewerPlan.reviewers.map((item) => ({
+                      providerVoteIdentityHash: item.providerVoteIdentityHash,
+                      agentKind: item.agentProfile.agentKind,
+                      binarySha256: item.agentProfile.binarySha256,
+                      profileRef: item.agentProfile.profileRef,
+                      packageVersion: item.agentProfile.packageVersion,
+                    })),
+                    authorizedVotes:
+                      parentAuthorization.facts.providerVoteLanes,
+                  }
+                : {}),
+              client: reviewActionClient,
+            });
             const bridge: OcrLoopbackBridge = {
               baseUrl: modelTransport.baseUrl,
               capabilityAuthorization,
@@ -1305,6 +1350,7 @@ export class ProductionT0ReviewRunner implements CodexOAuthV2ReviewRunnerPort {
               planned.assignments,
               {
                 ...(signal ? { signal } : {}),
+                ...(relatedTargetContext ? { relatedTargetContext } : {}),
                 previewTimeoutMs: () =>
                   Math.floor(
                     executionDeadline.clampProviderTimeout(providerTimeoutMs)
@@ -1647,6 +1693,13 @@ export class ProductionT0ReviewRunner implements CodexOAuthV2ReviewRunnerPort {
                 modelDispatchCapability
               )
             : undefined;
+        assertRequiredLifecycleCoverage({
+          required:
+            admittedRuntime?.runtimeEnv[RELATED_TARGET_REQUIRED_ENV] === '1',
+          mode: config.reviewThreadLifecycle,
+          targetCount: initialLifecycle.revalidationTargets?.length ?? 1,
+          capability: lifecycleCapability,
+        });
         let planned = planAssignments({
           prDescriptionEnabled: prDescription !== undefined,
           reviewerId: reviewer?.reviewerId,
@@ -1714,6 +1767,76 @@ export class ProductionT0ReviewRunner implements CodexOAuthV2ReviewRunnerPort {
             finalPlan
           ),
         };
+        const relatedRequired =
+          admittedRuntime?.runtimeEnv[RELATED_TARGET_REQUIRED_ENV];
+        if (relatedRequired !== undefined && relatedRequired !== '1')
+          throw new Error('review_related_context_requirement_invalid');
+        if (
+          relatedRequired === undefined &&
+          admittedRuntime?.runtimeEnv[RELATED_TARGET_CAPABILITY_ENV] !==
+            undefined
+        )
+          throw new Error('review_related_context_requirement_missing');
+        let codexRelatedTargetContext:
+          | ConstructorParameters<typeof CodexReviewInvocationAdapter>[11]
+          | undefined;
+        if (relatedRequired === '1') {
+          const rawCapability =
+            admittedRuntime?.runtimeEnv[RELATED_TARGET_CAPABILITY_ENV];
+          if (!rawCapability || !reviewerPlan || !reviewer || !approvedAgent)
+            throw new Error('review_related_context_capability_required');
+          let declared: unknown;
+          try {
+            declared = JSON.parse(rawCapability);
+          } catch {
+            throw new Error('review_related_context_capability_invalid');
+          }
+          if (
+            !declared ||
+            typeof declared !== 'object' ||
+            Array.isArray(declared) ||
+            (declared as { version?: unknown }).version !== 3
+          )
+            throw new Error('review_related_context_capability_invalid');
+          if (investigationRecordingEnabled)
+            throw new Error(
+              'review_related_context_codex_investigation_unsupported'
+            );
+          const issue = createRelatedTargetContextReader({
+            capabilityJson: rawCapability,
+            required: relatedRequired,
+            authorization,
+            binarySha256: approvedAgent.binarySha256,
+            assignmentHash: () => {
+              if (!finalRelatedTargetAssignmentHash)
+                throw new Error(
+                  'review_related_context_assignment_unavailable'
+                );
+              return finalRelatedTargetAssignmentHash;
+            },
+            currentVote: reviewer.providerVoteIdentityHash,
+            agentKind: 'codex',
+            expectedReviewers: reviewerPlan.reviewers.map((item) => ({
+              providerVoteIdentityHash: item.providerVoteIdentityHash,
+              agentKind: item.agentProfile.agentKind,
+              binarySha256: item.agentProfile.binarySha256,
+              profileRef: item.agentProfile.profileRef,
+              packageVersion: item.agentProfile.packageVersion,
+            })),
+            authorizedVotes: parentAuthorization.facts.providerVoteLanes,
+            client: reviewActionClient,
+          });
+          if (!issue)
+            throw new Error('review_related_context_capability_required');
+          codexRelatedTargetContext = {
+            issue,
+            profile: {
+              profileRef: approvedAgent.profileRef,
+              binarySha256: approvedAgent.binarySha256,
+              packageVersion: approvedAgent.packageVersion,
+            },
+          };
+        }
         const invocationAdapter = new CodexReviewInvocationAdapter(
           provider,
           new PromptBuilder(
@@ -1732,7 +1855,8 @@ export class ProductionT0ReviewRunner implements CodexOAuthV2ReviewRunnerPort {
           preparedRoute ? reasoningEffort : 'xhigh',
           input.providerApi?.credentialLease,
           gatewayModelSettings,
-          reviewMemory
+          reviewMemory,
+          codexRelatedTargetContext
         );
         const investigationInvocationAdapter =
           createProductionReviewInvestigationInvocation({
@@ -2078,6 +2202,7 @@ export class ProductionT0ReviewRunner implements CodexOAuthV2ReviewRunnerPort {
             )
           : primary;
         const plan = restorePersistedWorkPlan(parentRestore, combined.plan);
+        finalRelatedTargetAssignmentHash = plan.assignmentManifestHash;
         assertLegacyReviewPlanRestorable(parentRestore, plan);
         const compatibilityKey = combined.compatibilityKey;
         if (
@@ -3374,6 +3499,22 @@ export async function prepareSingleT0ReviewPlan(input: {
     reviewConfigPreimage,
     compatibilityPreimage,
   });
+}
+
+/** R01 cannot silently omit lifecycle revalidation when the captured route is unavailable. */
+export function assertRequiredLifecycleCoverage(input: {
+  required: boolean;
+  mode: ReviewConfig['reviewThreadLifecycle'];
+  targetCount: number;
+  capability: { extensionId: string } | undefined;
+}): void {
+  if (
+    input.required &&
+    input.mode !== 'off' &&
+    input.targetCount > 0 &&
+    input.capability?.extensionId !== 'lifecycle-verification.v2'
+  )
+    throw new Error('review_related_context_lifecycle_capability_required');
 }
 
 /** A captured profile cannot silently substitute legacy model revalidation. */

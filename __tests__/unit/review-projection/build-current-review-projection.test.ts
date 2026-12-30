@@ -1335,6 +1335,21 @@ describe('repeated review of open threads', () => {
     });
   });
 
+  it('keeps a reworded finding on its anchored open discussion', async () => {
+    const { envelope } = await reviewInvoice(repeatedInvoice, [
+      { ...previousThread, currentLine: 5 },
+    ]);
+    expect(envelope.occurrences).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          lineageId: lineage('3'),
+          state: FindingOccurrenceState.Reconfirmed,
+        }),
+      ])
+    );
+    expect(envelope.publishing.inlineReviewChunks).toEqual([]);
+  });
+
   it('does not hide a current finding when more than one discussion claims the marker', async () => {
     const { envelope } = await reviewInvoice(repeatedInvoice, [
       previousThread,
@@ -1768,5 +1783,88 @@ describe('accepted companion confirmations', () => {
         false
       );
     }
+  });
+});
+
+describe('related target projection', () => {
+  const ref = (verdict: 'same' | 'different' | 'uncertain') => ({
+    sources: [
+      {
+        sourceFindingId: 'finding-1',
+        observationId: 'observation-1',
+        findingIndex: 0,
+        providerVoteIdentityHash: 'vote-1',
+        comparisons: [{ targetId: 'target-1', verdict }],
+      },
+    ],
+    targetSetsByObservation: new Map([['observation-1', ['target-1']]]),
+  });
+  const prior = hint({
+    lineageId: DEFAULT_MARKER,
+    trustedMarker: DEFAULT_MARKER,
+    normalizedFailureModeHash: 'previous-failure',
+  });
+  it('keeps a confirmed repeat in its stale thread and emits source provenance', async () => {
+    const stale = target({ currentLine: undefined });
+    const result = await createUseCase(
+      new MutableInventoryPort(inventory({ targets: [stale] }))
+    ).execute(
+      command({
+        currentFindings: [finding()],
+        priorLineageHints: [prior],
+        relatedTarget: ref('same'),
+      })
+    );
+    expect(result.envelope.relatedTargetSourceLedger).toEqual([
+      {
+        observationId: 'observation-1',
+        findingIndex: 0,
+        sourceFindingId: 'finding-1',
+        status: 'same',
+        targetId: 'target-1',
+        lineageId: DEFAULT_MARKER,
+      },
+    ]);
+    expect(result.envelope.occurrences[0].lineageId).toBe(DEFAULT_MARKER);
+    expect(result.envelope.publishing.inlineReviewChunks).toEqual([]);
+  });
+  it('does not reuse a matching legacy fingerprint when the model says different', async () => {
+    const matching = hint({
+      lineageId: DEFAULT_MARKER,
+      trustedMarker: DEFAULT_MARKER,
+    });
+    const result = await createUseCase(
+      new MutableInventoryPort(inventory({ targets: [target()] }))
+    ).execute(
+      command({
+        currentFindings: [finding()],
+        priorLineageHints: [matching],
+        relatedTarget: ref('different'),
+      })
+    );
+    expect(result.envelope.relatedTargetSourceLedger?.[0].status).toBe('new');
+    const current = result.envelope.occurrences.find((entry) =>
+      entry.sourceFindingIds.includes('finding-1')
+    );
+    expect(current?.lineageId).not.toBe(DEFAULT_MARKER);
+    expect(current?.state).toBe(FindingOccurrenceState.New);
+  });
+  it('holds uncertain comparisons as partial without publishing a duplicate', async () => {
+    const result = await createUseCase(
+      new MutableInventoryPort(inventory({ targets: [target()] }))
+    ).execute(
+      command({
+        currentFindings: [finding()],
+        priorLineageHints: [prior],
+        relatedTarget: ref('uncertain'),
+      })
+    );
+    expect(result.envelope.relatedTargetSourceLedger?.[0].status).toBe(
+      'uncertain'
+    );
+    expect(result.envelope.coverage.state).toBe(
+      ProjectionCoverageState.Partial
+    );
+    expect(result.envelope.publishing.inlineReviewChunks).toEqual([]);
   });
 });

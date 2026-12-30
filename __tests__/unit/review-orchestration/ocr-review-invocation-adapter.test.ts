@@ -412,6 +412,7 @@ describe('OcrReviewInvocationAdapter', () => {
     };
     readonly backgroundText?: string | null;
     readonly reviewMemory?: { current(): ReviewMemorySnapshot | null };
+    readonly relatedTargetContext?: import('../../../src/review-orchestration/infrastructure/ocr-review-invocation-adapter').OcrReviewInvocationOptions['relatedTargetContext'];
   }): {
     adapter: OcrReviewInvocationAdapter;
     workSlot: ReviewWorkSlotPlan;
@@ -450,6 +451,7 @@ describe('OcrReviewInvocationAdapter', () => {
       }),
       backgroundText: options.backgroundText ?? null,
       reviewMemory: options.reviewMemory,
+      relatedTargetContext: options.relatedTargetContext,
       checkoutRoot,
       processRunner: options.processRunner,
       previewRunner: options.previewRunner,
@@ -530,6 +532,216 @@ describe('OcrReviewInvocationAdapter', () => {
   const unusedRunner: OcrReviewProcessRunner = async () => {
     throw new Error('execute must not run on this path');
   };
+
+  it('binds the issued context to the real rule text and manifest, and fails closed on changed restore', async () => {
+    const canonicalContext = canonicalJson({
+      version: 1,
+      lifecycleStateHash: 'a'.repeat(64),
+      targets: [{ targetId: 'target-1' }],
+    });
+    const issue = jest.fn(async () => ({
+      canonicalContext,
+      contextHash: 'b'.repeat(64),
+      targets: [
+        {
+          targetId: 'target-1',
+          path: 'calc.ts',
+          line: 1,
+          title: 'Wrong arithmetic',
+          message: 'Use addition.',
+          fingerprint: 'c'.repeat(24),
+          threadStateHash: 'd'.repeat(64),
+          parentUpdatedAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+    }));
+    const preview = previewRunner();
+    const { adapter, workSlot } = adapterFixture({
+      bridge: bridgeFixture().bridge,
+      processRunner: unusedRunner,
+      previewRunner: preview.runner,
+      relatedTargetContext: issue,
+    });
+    await expect(
+      adapter.prepare({ workSlot, attemptOrdinal: 1 })
+    ).rejects.toThrow('review_related_context_execution_missing');
+    expect(preview.calls).toHaveLength(0);
+    const prepared = await adapter.prepare({
+      workSlot,
+      attemptOrdinal: 1,
+      executionId: 'execution-1',
+    });
+    expect(issue).toHaveBeenCalledWith({
+      executionId: 'execution-1',
+      workSlotId: workSlot.workSlotId,
+      assignedPaths: ['calc.ts'],
+    });
+    expect(prepared.providerVoteIdentityHash).toBe(
+      workSlot.providerVoteIdentityHash
+    );
+    expect(prepared.reviewPrompt).toContain('Wrong arithmetic');
+    expect(fs.readFileSync(run.rulePath, 'utf8')).toBe(prepared.reviewPrompt);
+    expect(prepared.manifestFacts.relatedTargetContextCanonicalJson).toBe(
+      canonicalContext
+    );
+    expect(prepared.manifestFacts.liveLifecycleStateHash).toBe('a'.repeat(64));
+    const changedRestore = {
+      workSlotId: workSlot.workSlotId,
+      manifestCanonicalJson: JSON.stringify({
+        manifestVersion: 2,
+        relatedTargetContextCanonicalJson: '{}',
+      }),
+      manifestKey: '1',
+      providerInvocationKey: '2',
+      providerVoteIdentityHash: VOTE_IDENTITY,
+    };
+    await expect(
+      adapter.prepare({
+        workSlot,
+        attemptOrdinal: 1,
+        executionId: 'execution-1',
+        originalManifest: changedRestore,
+      })
+    ).rejects.toThrow('review_related_context_restore_changed');
+    expect(preview.calls).toHaveLength(1);
+    const legacyRestore = {
+      ...changedRestore,
+      manifestCanonicalJson: JSON.stringify({ manifestVersion: 1 }),
+    };
+    const legacy = await adapter.prepare({
+      workSlot,
+      attemptOrdinal: 1,
+      executionId: 'execution-1',
+      originalManifest: legacyRestore,
+    });
+    expect(
+      legacy.manifestFacts.relatedTargetContextCanonicalJson
+    ).toBeUndefined();
+    expect(legacy.reviewPrompt).not.toContain('Wrong arithmetic');
+    expect(issue).toHaveBeenCalledTimes(2);
+  });
+
+  it('carries model comparisons from native output into bound evidence', async () => {
+    const targetId = 'rrt_0123456789abcdef';
+    const canonicalContext = canonicalJson({
+      version: 1,
+      lifecycleStateHash: 'a'.repeat(64),
+      targets: [{ targetId }],
+    });
+    const issue = async () => ({
+      canonicalContext,
+      contextHash: 'b'.repeat(64),
+      targets: [
+        {
+          targetId,
+          path: 'calc.ts',
+          line: 1,
+          title: 'Wrong arithmetic',
+          message: 'Use addition.',
+          fingerprint: 'c'.repeat(24),
+          threadStateHash: 'd'.repeat(64),
+          parentUpdatedAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+    });
+    const native = processRunnerWriting(
+      nativeResultBody({
+        comments: [
+          {
+            path: 'calc.ts',
+            content: 'Wrong arithmetic',
+            existing_code: 'function add(a, b) { return a - b }',
+            category: 'bug',
+            severity: 'high',
+            related_target_comparisons: [
+              { target_id: targetId, verdict: 'same' },
+            ],
+          },
+        ],
+      })
+    );
+    const { bridge, requests } = bridgeFixture();
+    const { adapter, workSlot } = adapterFixture({
+      bridge,
+      previewRunner: previewRunner().runner,
+      relatedTargetContext: issue,
+      processRunner: async (input) => {
+        const result = await native.runner(input);
+        requests.count++;
+        return result;
+      },
+    });
+    const prepared = await adapter.prepare({
+      workSlot,
+      attemptOrdinal: 1,
+      executionId: 'execution-1',
+    });
+    const observation = await adapter.execute(executionInput(prepared));
+    expect(observation.relatedTargetComparisons).toEqual([
+      { findingIndex: 0, targetId, verdict: 'same' },
+    ]);
+    expect(
+      JSON.parse(observation.payloadCanonicalJson).normalizedFindings[0]
+        .relatedTargetComparisons
+    ).toEqual([{ targetId, verdict: 'same' }]);
+  });
+
+  it('does not accept a native finding missing the negotiated comparison matrix', async () => {
+    const targetId = 'rrt_0123456789abcdef';
+    const canonicalContext = canonicalJson({
+      version: 1,
+      lifecycleStateHash: 'a'.repeat(64),
+      targets: [{ targetId }],
+    });
+    const issue = async () => ({
+      canonicalContext,
+      contextHash: 'b'.repeat(64),
+      targets: [
+        {
+          targetId,
+          path: 'calc.ts',
+          line: 1,
+          title: 'Wrong arithmetic',
+          message: 'Use addition.',
+          fingerprint: 'c'.repeat(24),
+          threadStateHash: 'd'.repeat(64),
+          parentUpdatedAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+    });
+    const native = processRunnerWriting(
+      nativeResultBody({
+        comments: [
+          {
+            path: 'calc.ts',
+            content: 'Wrong arithmetic',
+            existing_code: 'function add(a, b) { return a - b }',
+            category: 'bug',
+            severity: 'high',
+          },
+        ],
+      })
+    );
+    const { bridge, requests } = bridgeFixture();
+    const { adapter, workSlot } = adapterFixture({
+      bridge,
+      previewRunner: previewRunner().runner,
+      relatedTargetContext: issue,
+      processRunner: async (input) => {
+        const result = await native.runner(input);
+        requests.count++;
+        return result;
+      },
+    });
+    const prepared = await adapter.prepare({
+      workSlot,
+      attemptOrdinal: 1,
+      executionId: 'execution-1',
+    });
+    await expect(adapter.execute(executionInput(prepared))).rejects.toThrow(
+      'review_related_target_matrix_invalid'
+    );
+  });
 
   it('writes the frozen memory into the real OCR rule file and hashes exactly the prepared context', async () => {
     const snapshot = freezeReviewMemorySnapshot(reviewMemoryBundle());

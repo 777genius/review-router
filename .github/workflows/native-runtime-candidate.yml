@@ -9,17 +9,6 @@ on:
         type: string
   pull_request:
     branches: [main]
-    paths:
-      - '.github/workflows/native-runtime-candidate.yml'
-      - 'tools/ocr/**'
-      - 'src/codex-oauth/codex-bootstrap.ts'
-      - 'src/codex-oauth/codex-auth-refresh-validation.ts'
-      - 'src/review-orchestration/infrastructure/anthropic-messages-codec.ts'
-      - 'scripts/publish-native-ocr.mts'
-      - '__tests__/unit/github/native-ocr-publication.test.ts'
-      - 'src/control-plane/review-model-dispatch-profile.json'
-      - '__tests__/integration/ocr-managed/**'
-      - '__tests__/integration/codex-oauth/codex-auth-refresh-real-cli.test.ts'
 
 permissions:
   contents: read
@@ -64,7 +53,7 @@ jobs:
         run: |
           test "$(go env GOOS)/$(go env GOARCH)" = linux/amd64
           tools/ocr/build.sh --test-managed --out "$RUNNER_TEMP/reviewrouter-ocr"
-          diff -u tools/ocr/qualifications/unified-model-routes-v3.manifest "$RUNNER_TEMP/reviewrouter-ocr/MANIFEST"
+          diff -u tools/ocr/qualifications/related-target-context-v1.manifest "$RUNNER_TEMP/reviewrouter-ocr/MANIFEST"
           cd "$RUNNER_TEMP/reviewrouter-ocr"
           sha256sum --check --strict opencodereview.sha256
       - run: npm ci
@@ -72,7 +61,13 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/reviewrouter-auth-codex"
           npm pack --ignore-scripts @openai/codex@0.147.0-linux-x64 --pack-destination "$RUNNER_TEMP/reviewrouter-auth-codex"
+          echo "c969740cf8297e4c31905cd551efeb2c99af5080c12c236bdf825598b250139a  $RUNNER_TEMP/reviewrouter-auth-codex/openai-codex-0.147.0-linux-x64.tgz" | sha256sum --check --strict
           tar -xzf "$RUNNER_TEMP/reviewrouter-auth-codex/openai-codex-0.147.0-linux-x64.tgz" -C "$RUNNER_TEMP/reviewrouter-auth-codex"
+          echo "cb0a15567e9a60a5820d54b0f6ae86d504dc3805c1eab21a47f70e3eb7b73a40  $RUNNER_TEMP/reviewrouter-auth-codex/package/vendor/x86_64-unknown-linux-musl/bin/codex" | sha256sum --check --strict
+          sudo install -d -m 0755 "$RUNNER_TEMP/reviewrouter-qualified-codex"
+          sudo install -o root -g root -m 0555 "$RUNNER_TEMP/reviewrouter-auth-codex/package/vendor/x86_64-unknown-linux-musl/bin/codex" "$RUNNER_TEMP/reviewrouter-qualified-codex/codex"
+          test "$(stat -c '%u:%a' "$RUNNER_TEMP/reviewrouter-qualified-codex/codex")" = '0:555'
+          echo "cb0a15567e9a60a5820d54b0f6ae86d504dc3805c1eab21a47f70e3eb7b73a40  $RUNNER_TEMP/reviewrouter-qualified-codex/codex" | sha256sum --check --strict
       - name: Require real binaries against synthetic local wire fixtures
         env:
           TMPDIR: ${{ runner.temp }}
@@ -80,11 +75,14 @@ jobs:
           REVIEWROUTER_OCR_BINARY: ${{ runner.temp }}/reviewrouter-ocr/opencodereview
           REVIEWROUTER_CODEX_AUTH_REQUIRED: '1'
           REVIEWROUTER_CODEX_AUTH_BINARY: ${{ runner.temp }}/reviewrouter-auth-codex/package/vendor/x86_64-unknown-linux-musl/bin/codex
+          REVIEWROUTER_CODEX_RELATED_REQUIRED: '1'
+          REVIEWROUTER_CODEX_RELATED_BINARY: ${{ runner.temp }}/reviewrouter-qualified-codex/codex
         run: |
           npm test -- --runInBand \
             __tests__/integration/ocr-managed/ocr-managed-real-cli.test.ts \
             __tests__/integration/ocr-managed/ocr-managed-native-anthropic-real-cli.test.ts \
-            __tests__/integration/codex-oauth/codex-auth-refresh-real-cli.test.ts
+            __tests__/integration/codex-oauth/codex-auth-refresh-real-cli.test.ts \
+            __tests__/integration/codex-related-target-real-cli.test.ts
       - name: Preserve candidate bytes and exact build recipe
         if: always() && steps.ocr-build.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

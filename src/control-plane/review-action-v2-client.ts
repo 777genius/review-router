@@ -9,6 +9,8 @@ import reviewContextReplayCommitSchema from './generated/review-action-v2/schema
 import reviewEvidenceCommitSchema from './generated/review-action-v2/schemas/review_evidence_commit.schema.json';
 import reviewEvidenceLookupSchema from './generated/review-action-v2/schemas/review_evidence_lookup.schema.json';
 import reviewExecutionFinalizeSchema from './generated/review-action-v2/schemas/review_execution_finalize.schema.json';
+import reviewRelatedTargetContextIssueSchema from './generated/review-action-v2/schemas/review_related_target_context_issue_v1.schema.json';
+import reviewRelatedTargetEvidenceReadbackSchema from './generated/review-action-v2/schemas/review_related_target_evidence_readback_v1.schema.json';
 import reviewExecutionObservationAttachSchema from './generated/review-action-v2/schemas/review_execution_observation_attach.schema.json';
 import reviewExecutionObservationAdoptSchema from './generated/review-action-v2/schemas/review_execution_observation_adopt.schema.json';
 import reviewExecutionRestoreSchema from './generated/review-action-v2/schemas/review_execution_restore.schema.json';
@@ -186,6 +188,10 @@ const responseSchemas = {
     reviewExecutionObservationAdoptSchema,
   [ReviewActionV2OperationId.ReviewExecutionFinalize]:
     reviewExecutionFinalizeSchema,
+  [ReviewActionV2OperationId.ReviewRelatedTargetContextIssueV1]:
+    reviewRelatedTargetContextIssueSchema,
+  [ReviewActionV2OperationId.ReviewRelatedTargetEvidenceReadbackV1]:
+    reviewRelatedTargetEvidenceReadbackSchema,
   [ReviewActionV2OperationId.ReviewInvestigationOpen]:
     reviewInvestigationOpenSchema,
   [ReviewActionV2OperationId.ReviewInvestigationOpenV2]:

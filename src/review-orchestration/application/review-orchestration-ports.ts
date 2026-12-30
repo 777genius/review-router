@@ -163,6 +163,8 @@ export type ReviewWorkSlotPlan = {
 
 export type PreparedReviewInvocation = {
   readonly workSlotId: string;
+  /** Frozen work-slot vote; older non-R01 callers may omit it. */
+  readonly providerVoteIdentityHash?: string;
   readonly attemptOrdinal: number;
   readonly provider: string;
   readonly requestedModel: string;
@@ -171,6 +173,11 @@ export type PreparedReviewInvocation = {
   /** In-memory review context without a terminal output contract. Never persist or log. */
   readonly investigationContextPrompt: string | null;
   readonly immutableRequest: unknown;
+  /** Transient server verification inputs, never persisted or logged. */
+  readonly relatedTargetAdmission?: Readonly<{
+    semanticPreimage: string;
+    ruleText: string;
+  }>;
   readonly manifestFacts: PreparedReviewInvocationManifestFacts;
   readonly coverageManifest: import('../domain').ReviewPromptCoverageManifest;
   /** Null for managed OCR invocations; Codex invocations always carry a plan. */
@@ -242,6 +249,8 @@ export type PreparedReviewInvocationManifestFacts = {
   readonly memoryBundleHash?: string | null;
   readonly lifecycleTargetSetHash: string | null;
   readonly liveLifecycleStateHash: string | null;
+  /** Server-issued, canonical R01 context; present only for negotiated OCR discovery. */
+  readonly relatedTargetContextCanonicalJson?: string;
   readonly toolPolicyHash: string;
   readonly executionProfile:
     | 'prompt_only_envelope_v1'
@@ -264,6 +273,12 @@ export type ReviewObservationPayload = {
   readonly payloadHash: string;
   readonly byteCount: number;
   readonly findingCount: number;
+  readonly relatedTargetContextHash?: string;
+  readonly relatedTargetComparisons?: readonly Readonly<{
+    findingIndex: number;
+    targetId: string;
+    verdict: 'same' | 'different' | 'uncertain';
+  }>[];
   readonly actualModel: string;
   readonly qualityFlags: readonly string[];
   readonly transportAttemptCount: number;
@@ -360,6 +375,8 @@ export type AcceptedReviewWorkSlotEvidence = Readonly<{
   workSlotId: string;
   observation: AcceptedReviewObservation;
   coverageManifest: import('../domain').ReviewPromptCoverageManifest;
+  /** Verified issuance context retained only in memory for projection. */
+  relatedTargetContextCanonicalJson?: string;
 }>;
 
 export type ReviewExecutionAdmission = {
@@ -562,6 +579,14 @@ export interface ReviewActionV2ControlPlanePort {
     readonly execution: ReviewExecutionAdmission;
     readonly targetRevisionHash: string;
   }): Promise<void>;
+  readRelatedTargetAttachedObservation?(input: {
+    readonly authorization: ReviewRunAuthorization;
+    readonly execution: ReviewExecutionAdmission;
+    readonly workSlot: ReviewWorkSlotPlan;
+    readonly planHash: string;
+    readonly manifest: ProviderInvocationManifest;
+    readonly expectedObservationRefId: string;
+  }): Promise<AcceptedReviewObservation>;
   lookupEvidence(input: {
     readonly authorization: ReviewRunAuthorization;
     readonly execution: ReviewExecutionAdmission;
@@ -596,6 +621,7 @@ export interface ReviewActionV2ControlPlanePort {
     readonly execution: ReviewExecutionAdmission;
     readonly workSlot: ReviewWorkSlotPlan;
     readonly manifest: ProviderInvocationManifest;
+    readonly relatedTargetAdmission?: PreparedReviewInvocation['relatedTargetAdmission'];
     readonly acquireRequestId: string;
     readonly ownerIdHash: string;
   }): Promise<ReviewInvocationLeaseAcquireOutcome>;
@@ -714,6 +740,8 @@ export interface PreparedReviewInvocationPort {
   prepare(input: {
     readonly workSlot: ReviewWorkSlotPlan;
     readonly attemptOrdinal: number;
+    /** Current persisted execution, required for negotiated related-target reads. */
+    readonly executionId?: string;
     readonly signal?: AbortSignal;
     /** Reconstruct accepted coverage without capturing current memory. */
     readonly originalManifest?: PersistedReviewManifest;

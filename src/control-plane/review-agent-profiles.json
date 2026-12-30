@@ -65,5 +65,15 @@
     "packageVersion": "1.13.1-rr.6",
     "profileRef": "ocr-managed-v5",
     "reviewSkillsVersion": 1
+  },
+  {
+    "agentKind": "ocr",
+    "binarySha256": "5b9237761b322f5259b6d68f1f8f8a359001660ebb8a38752b4e4b7c6df40dd2",
+    "cancellation": true,
+    "contextGateway": false,
+    "modelTransports": ["account_gateway", "provider_api"],
+    "packageVersion": "1.13.1-rr.7",
+    "profileRef": "ocr-related-target-v1",
+    "reviewSkillsVersion": 1
   }
 ]

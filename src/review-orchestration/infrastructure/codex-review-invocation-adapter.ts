@@ -14,10 +14,26 @@ import {
   serializeProviderInvocationManifestV1CanonicalWireJson,
 } from '../../control-plane/generated/review-action-v2/provider-invocation-manifest-v1';
 import {
+  canonicalizeProviderInvocationManifestV2,
+  serializeProviderInvocationManifestV2CanonicalWireJson,
+} from '../../control-plane/generated/review-action-v2/provider-invocation-manifest-v2';
+import {
+  canonicalizeProviderInvocationManifestV3,
+  serializeProviderInvocationManifestV3CanonicalWireJson,
+} from '../../control-plane/generated/review-action-v2/provider-invocation-manifest-v3';
+import { reviewActionV2PublishedSchemaDigest } from '../../control-plane/generated/review-action-v2/review-action-v2';
+import {
   canonicalizePrDescriptionInvocationManifestV1,
   serializePrDescriptionInvocationManifestV1CanonicalWireJson,
 } from '../../control-plane/generated/review-action-v2/pr-description-invocation-manifest-v1';
 import { CodexProvider } from '../../providers/codex';
+import type { issueRelatedTargetContext } from './issued-related-target-context';
+import { attachOcrRelatedTargetEvidence } from './ocr-related-target-evidence';
+import {
+  renderOcrRelatedTargetSuffix,
+  OCR_RELATED_CONTEXT_OPEN,
+  OCR_RELATED_CONTEXT_CLOSE,
+} from '../../control-plane/generated/review-action-v2/review-ocr-related-context-rule';
 import {
   PROVIDER_EXECUTION_CONTRACT_VERSION,
   type PreparedProviderInvocation,
@@ -202,7 +218,14 @@ export class CodexReviewInvocationAdapter implements PreparedReviewInvocationPor
     object,
     Readonly<{
       prompt: string;
-      assignment: CodexReviewAssignment;
+      revision: Readonly<{
+        baseSha: string;
+        mergeBaseSha: string;
+        headSha: string;
+      }>;
+      relatedTargetIds?: readonly string[];
+      relatedTargetSuffix?: string;
+      relatedTargetContextCanonicalJson?: string;
     }>
   >();
 
@@ -217,7 +240,21 @@ export class CodexReviewInvocationAdapter implements PreparedReviewInvocationPor
     private readonly investigationReasoningEffort: CodexAppServerReasoningEffort | null = 'xhigh',
     private readonly directCredentialLease?: () => ProviderCredentialLease,
     private readonly gatewayModelSettings?: AdmittedGatewayCodexModelSettings,
-    private readonly reviewMemory?: Pick<ReviewMemorySession, 'current'>
+    private readonly reviewMemory?: Pick<ReviewMemorySession, 'current'>,
+    private readonly relatedTargetContext?: Readonly<{
+      issue(
+        input: Readonly<{
+          executionId: string;
+          workSlotId: string;
+          assignedPaths: readonly string[];
+        }>
+      ): ReturnType<typeof issueRelatedTargetContext>;
+      profile: Readonly<{
+        profileRef: string;
+        binarySha256: string;
+        packageVersion: string;
+      }>;
+    }>
   ) {
     for (const assignment of assignments) {
       if (this.assignments.has(assignment.workSlot.workSlotId)) {
@@ -257,11 +294,46 @@ export class CodexReviewInvocationAdapter implements PreparedReviewInvocationPor
     if (!assignment || assignment.workSlot !== input.workSlot) {
       throw new Error('review_action_v2_assignment_missing');
     }
+    // Snapshot all issuer inputs before the first await.
+    const providerVoteIdentityHash =
+      assignment.workSlot.providerVoteIdentityHash;
+    if (!/^[a-f0-9]{64}$/.test(providerVoteIdentityHash))
+      throw new Error('review_action_v2_provider_vote_lane_invalid');
+    const assignedPaths = Object.freeze(
+      assignment.context.files.map((f) => f.filename).sort()
+    );
+    const capturedRevision = Object.freeze({
+      baseSha: assignment.context.baseSha,
+      mergeBaseSha: assignment.mergeBaseSha,
+      headSha: assignment.context.headSha,
+    });
+    // R01 context belongs to finding discovery only; other task kinds retain
+    // their independent, already admitted lifecycle/description contracts.
+    const rawRelated =
+      assignment.workSlot.taskKind === ReviewTaskKind.FindingDiscovery
+        ? this.relatedTargetContext
+        : undefined;
+    const relatedTarget = rawRelated
+      ? Object.freeze({
+          issue: rawRelated.issue.bind(rawRelated),
+          profile: Object.freeze({
+            profileRef: rawRelated.profile.profileRef,
+            binarySha256: rawRelated.profile.binarySha256,
+            packageVersion: rawRelated.profile.packageVersion,
+          }),
+        })
+      : undefined;
+    const original = input.originalManifest
+      ? (JSON.parse(input.originalManifest.manifestCanonicalJson) as {
+          manifestVersion?: unknown;
+          relatedTargetContextCanonicalJson?: unknown;
+        })
+      : undefined;
     const {
       effectiveLifecycleTargets,
       preparedPrompt,
       coverageManifest,
-      prompt,
+      prompt: basePrompt,
       investigationContextPrompt,
       revision,
       manifestPreimages,
@@ -271,6 +343,92 @@ export class CodexReviewInvocationAdapter implements PreparedReviewInvocationPor
       this.investigationManifestBindingEnabled,
       input.originalManifest ? undefined : this.reviewMemory?.current()
     );
+    // Context is available only from the scoped server issuer, never from PR
+    // text. A resumed negotiated invocation must recover the identical context.
+    if (
+      assignment.workSlot.providerVoteIdentityHash !==
+        providerVoteIdentityHash ||
+      canonicalJson(revision) !== canonicalJson(capturedRevision) ||
+      canonicalJson(assignment.context.files.map((f) => f.filename).sort()) !==
+        canonicalJson(assignedPaths)
+    )
+      throw new Error('review_related_context_assignment_changed');
+    if (original?.manifestVersion === 3 && !relatedTarget)
+      throw new Error('review_related_context_restore_unavailable');
+    if (original && original.manifestVersion !== 3 && relatedTarget)
+      throw new Error('review_related_context_legacy_restore_denied');
+    let relatedContext:
+      | Awaited<ReturnType<typeof issueRelatedTargetContext>>
+      | undefined;
+    if (relatedTarget) {
+      if (
+        !input.executionId ||
+        assignment.workSlot.taskKind !== ReviewTaskKind.FindingDiscovery ||
+        this.investigationManifestBindingEnabled ||
+        effectiveLifecycleTargets.length
+      )
+        throw new Error('review_related_context_codex_mode_unsupported');
+      const profile = relatedTarget.profile;
+      if (
+        !profile ||
+        !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/.test(profile.profileRef) ||
+        !/^[a-f0-9]{64}$/.test(profile.binarySha256) ||
+        !/^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$/.test(profile.packageVersion)
+      )
+        throw new Error('review_related_context_codex_profile_invalid');
+      input.signal?.throwIfAborted();
+      const issued = await relatedTarget.issue({
+        executionId: input.executionId,
+        workSlotId: assignment.workSlot.workSlotId,
+        assignedPaths,
+      });
+      input.signal?.throwIfAborted();
+      relatedContext = Object.freeze({
+        canonicalContext: issued.canonicalContext,
+        contextHash: issued.contextHash,
+        targets: Object.freeze(
+          issued.targets.map((target) => Object.freeze({ ...target }))
+        ),
+      });
+      if (
+        original &&
+        original.relatedTargetContextCanonicalJson !==
+          relatedContext.canonicalContext
+      )
+        throw new Error('review_related_context_restore_changed');
+      if (
+        sha256(
+          'rr.related-target-context.v1\0' + relatedContext.canonicalContext
+        ) !== relatedContext.contextHash
+      )
+        throw new Error('review_related_context_invalid');
+      if (
+        basePrompt.includes(OCR_RELATED_CONTEXT_OPEN) ||
+        basePrompt.includes(OCR_RELATED_CONTEXT_CLOSE)
+      )
+        throw new Error('review_related_context_reserved_marker');
+    }
+    const relatedRoot = relatedContext
+      ? (JSON.parse(relatedContext.canonicalContext) as {
+          targets: readonly { targetId: string }[];
+          lifecycleStateHash: string;
+        })
+      : undefined;
+    const relatedTargetIds = relatedContext
+      ? Object.freeze(relatedContext.targets.map((target) => target.targetId))
+      : undefined;
+    if (
+      relatedRoot &&
+      (!Array.isArray(relatedRoot.targets) ||
+        canonicalJson(relatedRoot.targets.map((target) => target.targetId)) !==
+          canonicalJson(relatedTargetIds) ||
+        !/^[a-f0-9]{64}$/.test(relatedRoot.lifecycleStateHash))
+    )
+      throw new Error('review_related_context_invalid');
+    const prompt = basePrompt;
+    const relatedTargetSuffix = relatedContext
+      ? renderOcrRelatedTargetSuffix(relatedContext.targets)
+      : undefined;
     const shouldPrepareInvestigationSeed =
       this.investigationManifestBindingEnabled &&
       preparedPrompt.investigationProbePlan.status ===
@@ -283,17 +441,57 @@ export class CodexReviewInvocationAdapter implements PreparedReviewInvocationPor
             : Promise.resolve(undefined),
         ])
       : [undefined, undefined];
-    const prepared = await this.provider.prepareInvocation(
-      prompt,
-      this.timeoutMs,
-      undefined,
-      gatewayPlanningConfig
-    );
+    const prepared =
+      relatedTargetIds === undefined
+        ? await this.provider.prepareInvocation(
+            prompt,
+            this.timeoutMs,
+            undefined,
+            gatewayPlanningConfig
+          )
+        : await this.provider.prepareInvocation(
+            prompt,
+            this.timeoutMs,
+            undefined,
+            gatewayPlanningConfig,
+            relatedTargetIds,
+            relatedTargetSuffix
+          );
     this.prepared.set(
       prepared as object,
-      Object.freeze({ prompt, assignment })
+      Object.freeze({
+        prompt,
+        revision: capturedRevision,
+        relatedTargetIds,
+        relatedTargetSuffix,
+        relatedTargetContextCanonicalJson: relatedContext?.canonicalContext,
+      })
     );
     const request = prepared.request as Readonly<Record<string, unknown>>;
+    const relatedTargetRequestEnvelope = relatedContext
+      ? canonicalJson({
+          prompt: request.prompt,
+          outputSchema: request.outputSchema,
+        })
+      : undefined;
+    const relatedTargetSemanticPreimage = relatedContext
+      ? canonicalJson({
+          contract: 'codex-semantic-identity.v1',
+          revision,
+          assignedPaths,
+          engine: relatedTarget!.profile,
+          model: { model: prepared.requestedModel },
+          promptHash: sha256(String(request.prompt)),
+          outputSchemaHash: sha256(canonicalJson(request.outputSchema)),
+          contextHash: relatedContext.contextHash,
+        })
+      : undefined;
+    if (
+      relatedTargetRequestEnvelope !== undefined &&
+      (Buffer.byteLength(relatedTargetRequestEnvelope, 'utf8') > 262_144 ||
+        Buffer.byteLength(relatedTargetSemanticPreimage!, 'utf8') > 65_536)
+    )
+      throw new Error('review_related_context_codex_input_too_large');
     const taskKindSet = Object.freeze(
       Array.from(
         new Set([
@@ -366,6 +564,7 @@ export class CodexReviewInvocationAdapter implements PreparedReviewInvocationPor
             : {}),
         }),
       providerRequestEnvelopeHash:
+        relatedTargetSemanticPreimage ??
         investigationSeedEnvelope?.canonicalJson ??
         prepared.observableInputPreimage,
       outputSchemaHash: canonicalJson(
@@ -414,6 +613,7 @@ export class CodexReviewInvocationAdapter implements PreparedReviewInvocationPor
     return Object.freeze({
       workSlotId: input.workSlot.workSlotId,
       attemptOrdinal: input.attemptOrdinal,
+      providerVoteIdentityHash,
       provider: prepared.providerName,
       requestedModel: prepared.requestedModel,
       reviewPrompt: prompt,
@@ -421,6 +621,14 @@ export class CodexReviewInvocationAdapter implements PreparedReviewInvocationPor
         ? investigationContextPrompt
         : null,
       immutableRequest: prepared,
+      ...(relatedTargetSemanticPreimage === undefined
+        ? {}
+        : {
+            relatedTargetAdmission: {
+              semanticPreimage: relatedTargetSemanticPreimage,
+              ruleText: relatedTargetRequestEnvelope!,
+            },
+          }),
       coverageManifest,
       investigationProbePlan: preparedPrompt.investigationProbePlan,
       investigationSeedEnvelope,
@@ -438,14 +646,22 @@ export class CodexReviewInvocationAdapter implements PreparedReviewInvocationPor
         filePatchManifestHash: sha256(manifestPreimages.filePatchManifestHash),
         contextManifestHash: sha256(manifestPreimages.contextManifestHash),
         memoryBundleHash: preparedPrompt.memoryBundleHash ?? null,
-        lifecycleTargetSetHash:
-          manifestPreimages.lifecycleTargetSetHash !== null
+        lifecycleTargetSetHash: relatedRoot
+          ? sha256(canonicalJson(relatedRoot.targets))
+          : manifestPreimages.lifecycleTargetSetHash !== null
             ? sha256(manifestPreimages.lifecycleTargetSetHash)
             : null,
         liveLifecycleStateHash:
-          effectiveLifecycleTargets.length > 0
+          relatedRoot?.lifecycleStateHash ??
+          (effectiveLifecycleTargets.length > 0
             ? assignment.liveLifecycleStateHash
-            : null,
+            : null),
+        ...(relatedContext
+          ? {
+              relatedTargetContextCanonicalJson:
+                relatedContext.canonicalContext,
+            }
+          : {}),
         toolPolicyHash: sha256(invocationPreimages.toolPolicyHash),
         executionProfile: gatewayPlanningConfig
           ? investigationEligible
@@ -494,6 +710,37 @@ export class CodexReviewInvocationAdapter implements PreparedReviewInvocationPor
       throw new Error('review_action_v2_prepared_invocation_identity_mismatch');
     }
     const preparedFacts = this.prepared.get(prepared as object)!;
+    const relatedCanonical = preparedFacts.relatedTargetContextCanonicalJson;
+    if (
+      input.invocation.manifestFacts.relatedTargetContextCanonicalJson !==
+      relatedCanonical
+    )
+      throw new Error('review_related_context_prepared_mismatch');
+    const normalizeObservation = (
+      args: Parameters<typeof normalizeReviewObservation>[0]
+    ) => {
+      const observation = normalizeReviewObservation(args);
+      if (relatedCanonical === undefined) return observation;
+      const comments = (args.result.findings ?? []).map((finding) => ({
+        path: finding.file,
+        content: finding.message,
+        suggestionCode: null,
+        existingCode: null,
+        startLine: finding.startLine ?? null,
+        endLine: finding.endLine ?? finding.line,
+        category: finding.category ?? null,
+        severity: finding.severity,
+        relatedTargetComparisons: finding.relatedTargetComparisons?.map(
+          ({ targetId, verdict }) => ({ target_id: targetId, verdict })
+        ),
+      }));
+      return attachOcrRelatedTargetEvidence({
+        observation,
+        contextCanonicalJson: relatedCanonical,
+        comments,
+        skipped: [],
+      });
+    };
     if (!this.contextGateway) {
       const result = await this.provider.executePreparedInvocation(
         prepared,
@@ -501,7 +748,7 @@ export class CodexReviewInvocationAdapter implements PreparedReviewInvocationPor
         input.signal
       );
       this.assertDirectActualModel(result.actualModel);
-      return normalizeReviewObservation({
+      return normalizeObservation({
         workSlotId: input.invocation.workSlotId,
         attemptOrdinal: input.invocation.attemptOrdinal,
         providerName: input.invocation.provider,
@@ -522,22 +769,28 @@ export class CodexReviewInvocationAdapter implements PreparedReviewInvocationPor
       executionProfile: input.invocation.manifestFacts.executionProfile,
       providerInvocationKey: input.manifest.providerInvocationKey,
       toolPolicyHash: input.invocation.manifestFacts.toolPolicyHash,
-      revision: {
-        baseSha: preparedFacts.assignment.context.baseSha,
-        mergeBaseSha: preparedFacts.assignment.mergeBaseSha,
-        headSha: preparedFacts.assignment.context.headSha,
-      },
+      revision: preparedFacts.revision,
     });
     let observation: ReturnType<typeof normalizeReviewObservation> | undefined;
     let invocationError: unknown;
     let invocationFailed = false;
     try {
-      const runtimePrepared = await this.provider.prepareInvocation(
-        preparedFacts.prompt,
-        prepared.timeoutMs,
-        undefined,
-        session.providerConfig
-      );
+      const runtimePrepared =
+        preparedFacts.relatedTargetIds === undefined
+          ? await this.provider.prepareInvocation(
+              preparedFacts.prompt,
+              prepared.timeoutMs,
+              undefined,
+              session.providerConfig
+            )
+          : await this.provider.prepareInvocation(
+              preparedFacts.prompt,
+              prepared.timeoutMs,
+              undefined,
+              session.providerConfig,
+              preparedFacts.relatedTargetIds,
+              preparedFacts.relatedTargetSuffix
+            );
       if (
         runtimePrepared.observableInputPreimage !==
         prepared.observableInputPreimage
@@ -557,7 +810,7 @@ export class CodexReviewInvocationAdapter implements PreparedReviewInvocationPor
           result.actualModel ?? 'unreported'
         }`
       );
-      const initial = normalizeReviewObservation({
+      const initial = normalizeObservation({
         workSlotId: input.invocation.workSlotId,
         attemptOrdinal: input.invocation.attemptOrdinal,
         providerName: input.invocation.provider,
@@ -572,7 +825,7 @@ export class CodexReviewInvocationAdapter implements PreparedReviewInvocationPor
         );
         throw new RetryableReviewContextInspectionFailure(
           ReviewContextInspectionFailureReason.GatewayOutputUnavailable,
-          normalizeReviewObservation({
+          normalizeObservation({
             workSlotId: input.invocation.workSlotId,
             attemptOrdinal: input.invocation.attemptOrdinal,
             providerName: input.invocation.provider,
@@ -595,7 +848,7 @@ export class CodexReviewInvocationAdapter implements PreparedReviewInvocationPor
         if (!attestation) {
           throw new RetryableReviewContextInspectionFailure(
             ReviewContextInspectionFailureReason.GatewayOutputUnavailable,
-            normalizeReviewObservation({
+            normalizeObservation({
               workSlotId: input.invocation.workSlotId,
               attemptOrdinal: input.invocation.attemptOrdinal,
               providerName: input.invocation.provider,
@@ -611,7 +864,7 @@ export class CodexReviewInvocationAdapter implements PreparedReviewInvocationPor
         logger.info(
           'Context attestation sealed; fresh evidence is cross-revision reusable'
         );
-        observation = normalizeReviewObservation({
+        observation = normalizeObservation({
           workSlotId: input.invocation.workSlotId,
           attemptOrdinal: input.invocation.attemptOrdinal,
           providerName: input.invocation.provider,
@@ -625,7 +878,7 @@ export class CodexReviewInvocationAdapter implements PreparedReviewInvocationPor
           throw error;
         }
         if (error instanceof ReviewContextInspectionFailure) {
-          const currentRevisionObservation = normalizeReviewObservation({
+          const currentRevisionObservation = normalizeObservation({
             workSlotId: input.invocation.workSlotId,
             attemptOrdinal: input.invocation.attemptOrdinal,
             providerName: input.invocation.provider,
@@ -649,7 +902,7 @@ export class CodexReviewInvocationAdapter implements PreparedReviewInvocationPor
         );
         throw new RetryableReviewContextInspectionFailure(
           ReviewContextInspectionFailureReason.GatewayOutputUnavailable,
-          normalizeReviewObservation({
+          normalizeObservation({
             workSlotId: input.invocation.workSlotId,
             attemptOrdinal: input.invocation.attemptOrdinal,
             providerName: input.invocation.provider,
@@ -746,15 +999,62 @@ export class GeneratedProviderInvocationManifestAssembler implements ProviderInv
       baseTreeHash: facts.baseTreeHash,
       environmentContractHash: facts.environmentContractHash,
     };
+    const relatedContext = facts.relatedTargetContextCanonicalJson;
+    if (
+      relatedContext !== undefined &&
+      (description ||
+        (facts.providerKind !== ReviewExecutionProviderKind.Ocr &&
+          facts.providerKind !== ReviewExecutionProviderKind.Codex) ||
+        (facts.providerKind === ReviewExecutionProviderKind.Codex &&
+          !invocation.relatedTargetAdmission) ||
+        facts.taskKindSet.length !== 1 ||
+        facts.taskKindSet[0] !== ReviewTaskKind.FindingDiscovery ||
+        this.authorization.facts.schemaDigest !==
+          reviewActionV2PublishedSchemaDigest)
+    ) {
+      throw new Error('review_related_context_not_negotiated');
+    }
+    const relatedManifest =
+      relatedContext === undefined
+        ? undefined
+        : {
+            ...manifestInput,
+            manifestVersion:
+              facts.providerKind === ReviewExecutionProviderKind.Codex
+                ? (3 as const)
+                : (2 as const),
+            relatedTargetContextCanonicalJson: relatedContext,
+          };
     const manifestKey = sha256Bytes(
-      description
-        ? canonicalizePrDescriptionInvocationManifestV1(manifestInput)
-        : canonicalizeProviderInvocationManifestV1(manifestInput)
+      relatedManifest
+        ? relatedManifest.manifestVersion === 3
+          ? canonicalizeProviderInvocationManifestV3(relatedManifest)
+          : canonicalizeProviderInvocationManifestV2(relatedManifest)
+        : description
+          ? canonicalizePrDescriptionInvocationManifestV1(manifestInput)
+          : canonicalizeProviderInvocationManifestV1(manifestInput)
     );
-    const lane = this.authorization.facts.providerVoteLanes.find(
+    const matchingLanes = this.authorization.facts.providerVoteLanes.filter(
       (candidate) => candidate.providerKind === facts.providerKind
     );
-    if (!lane) throw new Error('review_action_v2_provider_vote_lane_missing');
+    const vote = invocation.providerVoteIdentityHash;
+    if (relatedContext !== undefined && !vote)
+      throw new Error('review_action_v2_provider_vote_lane_missing');
+    const lane = vote
+      ? matchingLanes.find(
+          (candidate) => candidate.providerVoteIdentityHash === vote
+        )
+      : matchingLanes.length === 1
+        ? matchingLanes[0]
+        : undefined;
+    if (
+      !lane ||
+      (vote &&
+        matchingLanes.filter(
+          (candidate) => candidate.providerVoteIdentityHash === vote
+        ).length !== 1)
+    )
+      throw new Error('review_action_v2_provider_vote_lane_missing');
     const providerInvocationKey = sha256Bytes(
       providerInvocationIdentityPreimageV1(
         manifestKey,
@@ -779,11 +1079,21 @@ export class GeneratedProviderInvocationManifestAssembler implements ProviderInv
       ].join(' ')
     );
     return Object.freeze({
-      manifestCanonicalJson: description
-        ? serializePrDescriptionInvocationManifestV1CanonicalWireJson(
-            manifestInput
-          )
-        : serializeProviderInvocationManifestV1CanonicalWireJson(manifestInput),
+      manifestCanonicalJson: relatedManifest
+        ? relatedManifest.manifestVersion === 3
+          ? serializeProviderInvocationManifestV3CanonicalWireJson(
+              relatedManifest
+            )
+          : serializeProviderInvocationManifestV2CanonicalWireJson(
+              relatedManifest
+            )
+        : description
+          ? serializePrDescriptionInvocationManifestV1CanonicalWireJson(
+              manifestInput
+            )
+          : serializeProviderInvocationManifestV1CanonicalWireJson(
+              manifestInput
+            ),
       manifestKey,
       providerInvocationKey,
       providerVoteIdentityHash: lane.providerVoteIdentityHash,

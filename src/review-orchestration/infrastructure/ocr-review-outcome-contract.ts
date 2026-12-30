@@ -554,6 +554,8 @@ export type OcrNativeComment = Readonly<{
   category: string | null;
   severity: string | null;
   severityInputIssue?: OcrSeverityInputIssue;
+  /** Optional untrusted native field; validated only for negotiated R01. */
+  relatedTargetComparisons?: unknown;
 }>;
 
 export type OcrNativeManifest = Readonly<{
@@ -747,6 +749,9 @@ export function parseOcrNativeReviewResult(
             category: optionalText(comment.category),
             severity: optionalText(severity),
             ...(issue === undefined ? {} : { severityInputIssue: issue }),
+            ...(Object.hasOwn(comment, 'related_target_comparisons')
+              ? { relatedTargetComparisons: comment.related_target_comparisons }
+              : {}),
             // Native thinking is intentionally never captured (§8.2).
           })
         );

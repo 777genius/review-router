@@ -1,3 +1,8 @@
+import {
+  parseRelatedTargetModelDispatchMap,
+  RELATED_TARGET_MODEL_DISPATCH_MAP_ENV,
+} from './related-target-model-dispatch';
+import { RELATED_TARGET_REQUIRED_ENV } from '../review-orchestration/infrastructure/related-target-requirement';
 import { isAbsolute } from 'node:path';
 import { ReviewActionV2Client } from '../control-plane/review-action-v2-client';
 import { parseAdmittedRuntimeConfig } from '../control-plane/runtime-config';
@@ -90,6 +95,18 @@ export async function runGitLabAccountGatewayRuntime(input: {
         authorization.facts.providerVoteLanes
       );
   const selectedReviewers = reviewerPlan?.reviewers ?? [legacyReviewer!];
+  const relatedRequired = config.runtimeEnv[RELATED_TARGET_REQUIRED_ENV];
+  if (relatedRequired !== undefined && relatedRequired !== '1')
+    throw new Error('review_related_context_requirement_invalid');
+  if (relatedRequired === '1' && !reviewerPlan)
+    throw new Error('review_related_model_dispatch_plan_required');
+  const relatedDispatchMap =
+    relatedRequired === '1'
+      ? parseRelatedTargetModelDispatchMap({
+          raw: config.runtimeEnv[RELATED_TARGET_MODEL_DISPATCH_MAP_ENV],
+          reviewers: selectedReviewers,
+        })
+      : undefined;
   if (
     authorization.facts.providerVoteLanes.length !== selectedReviewers.length ||
     selectedReviewers.some(
@@ -125,28 +142,46 @@ export async function runGitLabAccountGatewayRuntime(input: {
     const reviewers = [];
     for (const reviewer of selectedReviewers) {
       input.signal.throwIfAborted();
+      const selectedDispatch = relatedDispatchMap?.get(reviewer.reviewerId);
+      if (relatedDispatchMap && !selectedDispatch)
+        throw new Error('review_related_model_dispatch_invalid');
+      const laneConfig = selectedDispatch
+        ? Object.freeze({
+            ...config,
+            runtimeEnv: Object.freeze({
+              ...config.runtimeEnv,
+              [reviewModelDispatchContract.capabilityRuntimeEnvKey]:
+                JSON.stringify(selectedDispatch),
+            }),
+          })
+        : config;
       reviewers.push(
         await prepareAccountGatewayReviewerSession({
           apiUrl: input.apiUrl,
           authorization: () =>
             controlPlane.currentAuthorization().authorizationToken,
-          runtimeConfig: config,
+          runtimeConfig: laneConfig,
           reviewer,
           preinstalledCodexBinaryPath:
             '/usr/local/lib/reviewrouter-managed-codex',
           ...(!reviewerPlan ? { legacy: true } : {}),
-          ...(!reviewerPlan &&
-          config.runtimeEnv[reviewModelDispatchContract.capabilityRuntimeEnvKey]
+          ...(selectedDispatch ||
+          (!reviewerPlan &&
+            config.runtimeEnv[
+              reviewModelDispatchContract.capabilityRuntimeEnvKey
+            ])
             ? {
                 configureTransport: (transport: AccountGatewayModelTransport) =>
                   transport.setModelDispatch(
                     new PreparedModelDispatch({
                       apiUrl: input.apiUrl,
-                      capability: JSON.parse(
-                        config.runtimeEnv[
-                          reviewModelDispatchContract.capabilityRuntimeEnvKey
-                        ]!
-                      ),
+                      capability:
+                        selectedDispatch ??
+                        JSON.parse(
+                          config.runtimeEnv[
+                            reviewModelDispatchContract.capabilityRuntimeEnvKey
+                          ]!
+                        ),
                       authorization: () => controlPlane.currentAuthorization(),
                       ...(input.fetchImpl
                         ? { fetchImpl: input.fetchImpl }

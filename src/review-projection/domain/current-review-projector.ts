@@ -21,6 +21,7 @@ export interface ProjectCurrentOccurrencesInput {
   readonly inventory: CurrentLifecycleInventory;
   readonly lifecycleDecisions: readonly LifecycleProjectionDecision[];
   readonly recurrenceLinks?: readonly RecurrenceLink[];
+  readonly strictRecurrence?: boolean;
 }
 
 /** An open thread that readers still see on a line of the current diff. */
@@ -45,7 +46,9 @@ export class CurrentReviewProjector {
     const exactHints = new Map(
       input.selectedFindings.map((finding) => [
         finding.sourceFindingId,
-        this.matchPriorLineage(finding, input.priorLineageHints),
+        input.strictRecurrence
+          ? undefined
+          : this.matchPriorLineage(finding, input.priorLineageHints),
       ])
     );
     for (const hint of exactHints.values())

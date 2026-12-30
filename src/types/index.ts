@@ -263,6 +263,11 @@ export interface Finding {
   title: string;
   message: string;
   suggestion?: string;
+  /** Untrusted model comparisons against the server-issued target set. */
+  relatedTargetComparisons?: readonly Readonly<{
+    targetId: string;
+    verdict: 'same' | 'different' | 'uncertain';
+  }>[];
   provider?: string;
   providers?: string[];
   actualModel?: string;

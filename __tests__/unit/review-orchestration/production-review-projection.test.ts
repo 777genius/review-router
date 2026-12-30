@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { confirmedProviderFailure } from '../../../src/review-execution/domain/provider-failure';
 import { DEFAULT_CONFIG } from '../../../src/config/defaults';
 import type { TargetWitness } from '../../../src/finding-revalidation';
@@ -3199,3 +3200,109 @@ it.each(['removed', 'changed'] as const)(
     expect(frozen.packetsByWorkSlotId.size).toBe(0);
   }
 );
+
+describe('related target production context', () => {
+  const contextJson = JSON.stringify({
+    version: 1,
+    reviewedHeadSha: authorizationFacts.headSha,
+    reviewRevisionHash: authorizationFacts.reviewRevisionHash,
+    targets: [],
+  });
+  const hash = createHash('sha256')
+    .update('rr.related-target-context.v1\0' + contextJson)
+    .digest('hex');
+  const evidence = () => {
+    const original = acceptedEvidence('first', fullCoverageManifest('first'));
+    return {
+      ...original,
+      relatedTargetContextCanonicalJson: contextJson,
+      observation: { ...original.observation, relatedTargetContextHash: hash },
+    };
+  };
+  it('carries verified empty context into the canonical projection ledger', async () => {
+    const built = await projectionBuilder([assignment('first', true)]).build({
+      acceptedEvidence: [evidence()],
+      exhaustedWorkSlotIds: [],
+      reviewRevisionHash: authorizationFacts.reviewRevisionHash,
+    });
+    expect(
+      JSON.parse(built.projectionEnvelopeCanonicalJson)
+        .relatedTargetSourceLedger
+    ).toEqual([]);
+  });
+  it('preserves the accepted observation index for a different finding', async () => {
+    const vote =
+      authorizationFacts.providerVoteLanes[0].providerVoteIdentityHash;
+    const original = spanEvidence(
+      'first',
+      ReviewExecutionProviderKind.Ocr,
+      vote
+    );
+    const payload = JSON.parse(original.observation.payloadCanonicalJson);
+    payload.normalizedFindings[0].relatedTargetComparisons = [
+      { targetId: 'rrt_aaaaaaaaaaaaaaaa', verdict: 'different' },
+    ];
+    const context = JSON.stringify({
+      version: 1,
+      reviewedHeadSha: authorizationFacts.headSha,
+      reviewRevisionHash: authorizationFacts.reviewRevisionHash,
+      targets: [{ targetId: 'rrt_aaaaaaaaaaaaaaaa' }],
+    });
+    const observed = {
+      ...original,
+      relatedTargetContextCanonicalJson: context,
+      observation: {
+        ...original.observation,
+        payloadCanonicalJson: JSON.stringify(payload),
+        relatedTargetContextHash: createHash('sha256')
+          .update('rr.related-target-context.v1\0' + context)
+          .digest('hex'),
+      },
+    };
+    const assigned = {
+      ...assignment('first', true),
+      providerKind: ReviewExecutionProviderKind.Ocr,
+    };
+    const result = await projectionBuilder([assigned], {
+      pr: collidingPr(),
+    }).build({
+      acceptedEvidence: [observed],
+      exhaustedWorkSlotIds: [],
+      reviewRevisionHash: authorizationFacts.reviewRevisionHash,
+    });
+    const ledger = JSON.parse(
+      result.projectionEnvelopeCanonicalJson
+    ).relatedTargetSourceLedger;
+    expect(ledger).toEqual([
+      {
+        observationId: 'observation-first',
+        findingIndex: 0,
+        sourceFindingId:
+          'rr:finding:' +
+          createHash('sha256')
+            .update('observation-first\0' + '0')
+            .digest('hex')
+            .slice(0, 40),
+        status: 'new',
+      },
+    ]);
+  });
+  it('fails closed when restored evidence lacks its authenticated context hash', async () => {
+    const candidate = evidence();
+    await expect(
+      projectionBuilder([assignment('first', true)]).build({
+        acceptedEvidence: [
+          {
+            ...candidate,
+            observation: {
+              ...candidate.observation,
+              relatedTargetContextHash: undefined,
+            },
+          },
+        ],
+        exhaustedWorkSlotIds: [],
+        reviewRevisionHash: authorizationFacts.reviewRevisionHash,
+      })
+    ).rejects.toThrow('review_related_target_context_identity_mismatch');
+  });
+});

@@ -27,6 +27,9 @@ import type {
  * investigation probe plan; `investigationProbePlan` stays null.
  */
 
+import { attachOcrRelatedTargetEvidence } from './ocr-related-target-evidence';
+import { appendOcrRelatedTargetContext } from '../../control-plane/generated/review-action-v2/review-ocr-related-context-rule';
+import type { issueRelatedTargetContext } from './issued-related-target-context';
 import { createHash } from 'crypto';
 import { spawn } from 'child_process';
 import { prepareGitLabModelSandbox } from '../../gitlab-model-sandbox';
@@ -183,6 +186,14 @@ export type OcrReviewInvocationOptions = Readonly<{
   reviewSkills?: ReviewSkillsExecutionInput;
   reviewMemory?: Pick<ReviewMemorySession, 'current'>;
   freshReviewSkillsSupply?: (supply: FreshReviewSkillsSupply) => void;
+  /** Only enabled for a verified producer profile and negotiated server schema. */
+  relatedTargetContext?: (
+    input: Readonly<{
+      executionId: string;
+      workSlotId: string;
+      assignedPaths: readonly string[];
+    }>
+  ) => ReturnType<typeof issueRelatedTargetContext>;
   /** Untrusted PR business context; repository text, never tool policy. */
   backgroundText: string | null;
   checkoutRoot: string;
@@ -646,6 +657,10 @@ export class OcrReviewInvocationAdapter implements PreparedReviewInvocationPort 
       throw new Error('review_action_v2_ocr_slot_contract_invalid');
     }
     // Snapshot captured values before the first await (§5.2).
+    const providerVoteIdentityHash =
+      assignment.workSlot.providerVoteIdentityHash;
+    if (!/^[a-f0-9]{64}$/.test(providerVoteIdentityHash))
+      throw new Error('review_action_v2_ocr_vote_invalid');
     const assignedPaths = Object.freeze(
       assignment.context.files.map((file) => file.filename).sort()
     );
@@ -657,12 +672,58 @@ export class OcrReviewInvocationAdapter implements PreparedReviewInvocationPort 
     const memorySnapshot = input.originalManifest
       ? undefined
       : this.options.reviewMemory?.current();
-    const ruleText = memorySnapshot
+    const baseRuleText = memorySnapshot
       ? appendOcrReviewMemory(
           this.options.ruleText,
           memorySnapshot.renderedPrompt
         )
       : this.options.ruleText;
+    // Restoring an older v1 manifest must not silently introduce new context.
+    const original = input.originalManifest
+      ? (JSON.parse(input.originalManifest.manifestCanonicalJson) as {
+          manifestVersion?: unknown;
+          relatedTargetContextCanonicalJson?: unknown;
+        })
+      : undefined;
+    const useRelatedContext =
+      !original || original.manifestVersion === 2
+        ? this.options.relatedTargetContext
+        : undefined;
+    if (original?.manifestVersion === 2 && !useRelatedContext)
+      throw new Error('review_related_context_restore_unavailable');
+    let relatedContext:
+      | Awaited<ReturnType<typeof issueRelatedTargetContext>>
+      | undefined;
+    if (useRelatedContext) {
+      if (!input.executionId)
+        throw new Error('review_related_context_execution_missing');
+      relatedContext = await useRelatedContext({
+        executionId: input.executionId,
+        workSlotId: assignment.workSlot.workSlotId,
+        assignedPaths,
+      });
+      this.options.signal?.throwIfAborted();
+      input.signal?.throwIfAborted();
+      if (
+        original &&
+        original.relatedTargetContextCanonicalJson !==
+          relatedContext.canonicalContext
+      )
+        throw new Error('review_related_context_restore_changed');
+    }
+    const relatedRoot = relatedContext
+      ? (JSON.parse(relatedContext.canonicalContext) as {
+          targets: readonly unknown[];
+          lifecycleStateHash: string;
+        })
+      : undefined;
+    const ruleText = relatedContext
+      ? appendOcrRelatedTargetContext(
+          baseRuleText,
+          relatedContext.targets,
+          true
+        )
+      : baseRuleText;
     const backgroundText = boundOcrBackgroundText(this.options.backgroundText);
     const revision: OcrNativeManifestAdmission = Object.freeze({
       baseSha: assignment.context.baseSha,
@@ -880,6 +941,7 @@ export class OcrReviewInvocationAdapter implements PreparedReviewInvocationPort 
     });
     const prepared: OcrPreparedReviewInvocation = Object.freeze({
       workSlotId: input.workSlot.workSlotId,
+      providerVoteIdentityHash,
       attemptOrdinal: input.attemptOrdinal,
       provider: `ocr/${this.options.profileRef}`,
       requestedModel: this.options.model,
@@ -887,6 +949,14 @@ export class OcrReviewInvocationAdapter implements PreparedReviewInvocationPort 
       reviewPrompt: ruleText,
       investigationContextPrompt: null,
       immutableRequest,
+      ...(relatedContext
+        ? {
+            relatedTargetAdmission: Object.freeze({
+              semanticPreimage,
+              ruleText,
+            }),
+          }
+        : {}),
       coverageManifest,
       // OCR performs no RR model investigation; no fabricated plan (§4.2).
       investigationProbePlan: null,
@@ -905,8 +975,16 @@ export class OcrReviewInvocationAdapter implements PreparedReviewInvocationPort 
         filePatchManifestHash: sha256(manifestPreimages.filePatchManifestHash),
         contextManifestHash: sha256(manifestPreimages.contextManifestHash),
         memoryBundleHash: memorySnapshot?.hash ?? null,
-        lifecycleTargetSetHash: null,
-        liveLifecycleStateHash: null,
+        lifecycleTargetSetHash: relatedRoot
+          ? sha256(canonicalJson(relatedRoot.targets))
+          : null,
+        liveLifecycleStateHash: relatedRoot?.lifecycleStateHash ?? null,
+        ...(relatedContext
+          ? {
+              relatedTargetContextCanonicalJson:
+                relatedContext.canonicalContext,
+            }
+          : {}),
         toolPolicyHash: sha256(manifestPreimages.toolPolicyHash),
         executionProfile: 'agentic_unbounded_v1',
         baseTreeHash: null,
@@ -1217,7 +1295,7 @@ export class OcrReviewInvocationAdapter implements PreparedReviewInvocationPort 
     if (normalization.reasons.includes('unverified_native_span')) {
       qualityFlags.push('unverified_native_span');
     }
-    const observation = normalizeReviewObservation({
+    const baseObservation = normalizeReviewObservation({
       workSlotId: input.invocation.workSlotId,
       attemptOrdinal: input.invocation.attemptOrdinal,
       providerName: input.invocation.provider,
@@ -1226,6 +1304,17 @@ export class OcrReviewInvocationAdapter implements PreparedReviewInvocationPort 
       transportAttemptCount: 1,
       qualityFlags,
     });
+    const observation =
+      input.invocation.manifestFacts.relatedTargetContextCanonicalJson !==
+      undefined
+        ? attachOcrRelatedTargetEvidence({
+            observation: baseObservation,
+            contextCanonicalJson:
+              input.invocation.manifestFacts.relatedTargetContextCanonicalJson,
+            comments: accepted.native.comments,
+            skipped: accepted.normalized.diagnostics.skipped,
+          })
+        : baseObservation;
     // §8.2: the payload bound is checked exactly here, after the existing
     // normalizer serializes the observation. Oversized payloads fail
     // explicitly with the shared output-too-large error, never silently.

@@ -1,3 +1,8 @@
+import {
+  buildRelatedTargetSourceLedger,
+  resolveRelatedTargetPairs,
+  type RelatedTargetSource,
+} from '../domain/related-target-pairs';
 import type { ProviderFailureNotice } from '../../review-execution/domain/provider-failure';
 import type {
   ProviderQuota,
@@ -83,6 +88,10 @@ export interface BuildCurrentReviewProjectionCommand {
   readonly presentation: ReviewProjectionPresentationContext;
   readonly providerExecution: ProviderExecutionSummaryFact;
   readonly currentFindings: readonly CurrentFindingCandidate[];
+  readonly relatedTarget?: Readonly<{
+    sources: readonly RelatedTargetSource[];
+    targetSetsByObservation: ReadonlyMap<string, readonly string[]>;
+  }>;
   readonly lifecycleVerification?: LifecycleVerificationContext;
   readonly priorLineageHints: readonly PriorLineageHint[];
   readonly lifecycleRevalidations: readonly LifecycleRevalidation[];
@@ -130,7 +139,7 @@ export class BuildCurrentReviewProjection {
     });
     this.validateInventory(command.scope, inventory);
 
-    const coverage = normalizeCoverage(command.coverage, inventory);
+    let coverage = normalizeCoverage(command.coverage, inventory);
     const recurrenceVetoTargetIds = command.lifecycleVerification
       ? (this.dependencies.lifecyclePolicy.recurrenceVetoTargetIds?.({
           findings: command.currentFindings,
@@ -165,6 +174,57 @@ export class BuildCurrentReviewProjection {
       this.limits
     );
 
+    const relatedDecisions = command.relatedTarget
+      ? resolveRelatedTargetPairs({
+          selected: selectedFindings,
+          sources: command.relatedTarget.sources,
+          targetSetsByObservation:
+            command.relatedTarget.targetSetsByObservation,
+          authoritativeObservationIds: command.authoritativeObservationIds,
+          complete:
+            coverage.state === ProjectionCoverageState.Complete &&
+            inventory.complete,
+          targets: inventory.targets
+            .filter(
+              (target) =>
+                target.disposition === LifecycleTargetDisposition.Active &&
+                command.priorLineageHints.filter(
+                  (hint) =>
+                    hint.active && hint.lineageId === target.trustedMarker
+                ).length === 1
+            )
+            .map((target) => ({
+              targetId: target.targetId,
+              lineageId: target.trustedMarker,
+            })),
+        })
+      : undefined;
+    const relatedTargetSourceLedger =
+      command.relatedTarget && relatedDecisions
+        ? buildRelatedTargetSourceLedger({
+            sources: command.relatedTarget.sources,
+            selected: selectedFindings,
+            decisions: relatedDecisions,
+          })
+        : undefined;
+    if (
+      relatedTargetSourceLedger?.some(
+        (entry) =>
+          entry.status === 'uncertain' ||
+          entry.status === 'ambiguous' ||
+          entry.status === 'filtered'
+      )
+    ) {
+      coverage = {
+        ...coverage,
+        state: ProjectionCoverageState.Partial,
+        limitations: [
+          ...coverage.limitations,
+          'related_target_evidence_incomplete',
+        ],
+      };
+    }
+
     let lifecycleDecisions =
       await this.dependencies.lifecyclePolicy.projectLifecycle({
         scope: command.scope,
@@ -186,14 +246,23 @@ export class BuildCurrentReviewProjection {
       }));
     validateLifecycleDecisions(inventory, lifecycleDecisions);
 
-    const recurrenceLinks =
+    const legacyRecurrenceLinks =
       this.dependencies.lifecyclePolicy.linkRecurrences?.({
         priorLineageHints: command.priorLineageHints,
         findings: selectedFindings,
         inventory,
       }) ?? [];
+    const recurrenceLinks = relatedDecisions
+      ? relatedDecisions
+          .filter((decision) => decision.status === 'same')
+          .map((decision) => ({
+            sourceFindingId: decision.sourceFindingId,
+            targetId: decision.pairs[0].targetId,
+          }))
+      : legacyRecurrenceLinks;
     let occurrences = this.currentReviewProjector.projectOccurrences({
       recurrenceLinks,
+      strictRecurrence: relatedDecisions !== undefined,
       scope: command.scope,
       selectedFindings,
       priorLineageHints: command.priorLineageHints,
@@ -214,6 +283,18 @@ export class BuildCurrentReviewProjection {
           ? { ...fact, lineageId: matches[0].lineageId }
           : fact;
       });
+    if (
+      relatedTargetSourceLedger?.some(
+        (entry) =>
+          entry.status === 'same' &&
+          !occurrences.some(
+            (occurrence) =>
+              occurrence.lineageId === entry.lineageId &&
+              occurrence.sourceFindingIds.includes(entry.sourceFindingId)
+          )
+      )
+    )
+      throw new Error('related_target_projection_lineage_mismatch');
     assertWithinProjectionLimit('maxFindings', occurrences.length, this.limits);
     assertUnique(
       'occurrence lineageId',
@@ -349,6 +430,7 @@ export class BuildCurrentReviewProjection {
 
     const envelope: ReviewProjectionEnvelopeV1 = deepFreezeProjection({
       envelopeVersion: ReviewProjectionEnvelopeVersion.V1,
+      ...(relatedTargetSourceLedger ? { relatedTargetSourceLedger } : {}),
       projectionPolicyVersion: command.projectionPolicyVersion,
       authoritativeObservationIds: sortCodeUnits(
         command.authoritativeObservationIds

@@ -1,3 +1,4 @@
+import type { RelatedTargetSource } from '../../review-projection/domain/related-target-pairs';
 import type { ProviderFailureNotice } from '../../review-execution/domain/provider-failure';
 import type { ProviderQuota } from '../../review-execution/domain/provider-quota';
 import { createHash } from 'crypto';
@@ -257,6 +258,9 @@ class ProductionReviewProjectionCommandFactory implements ReviewProjectionComman
         }
       : undefined;
     const findings: CurrentFindingCandidate[] = [];
+    const relatedTargetSources: RelatedTargetSource[] = [];
+    const relatedTargetSets = new Map<string, readonly string[]>();
+    let unboundFindingCount = 0;
     const revalidations: LifecycleRevalidation[] = [];
     for (const [workSlotId, { observation }] of evidence.entries()) {
       if (
@@ -266,13 +270,80 @@ class ProductionReviewProjectionCommandFactory implements ReviewProjectionComman
       )
         continue;
       const payload = parseObservation(observation.payloadCanonicalJson);
+      const contextJson =
+        evidence.get(workSlotId)?.relatedTargetContextCanonicalJson;
+      let targetIds: readonly string[] | undefined;
+      if (contextJson !== undefined) {
+        if (
+          observation.relatedTargetContextHash !==
+          sha256('rr.related-target-context.v1\0' + contextJson)
+        )
+          throw new Error('review_related_target_context_identity_mismatch');
+        const context: unknown = JSON.parse(contextJson);
+        if (
+          !isRecord(context) ||
+          context.version !== 1 ||
+          context.reviewedHeadSha !== this.input.authorizationFacts.headSha ||
+          context.reviewRevisionHash !== input.reviewRevisionHash ||
+          !Array.isArray(context.targets) ||
+          context.targets.length > 8
+        )
+          throw new Error('review_related_target_context_invalid');
+        targetIds = context.targets.map((item: unknown) => {
+          if (
+            !isRecord(item) ||
+            typeof item.targetId !== 'string' ||
+            !/^rrt_[a-f0-9]{16}$/.test(item.targetId)
+          )
+            throw new Error('review_related_target_context_invalid');
+          return item.targetId;
+        });
+        if (
+          targetIds.some(
+            (id, index) => index > 0 && targetIds![index - 1] >= id
+          )
+        )
+          throw new Error('review_related_target_context_invalid');
+        relatedTargetSets.set(observation.observationId, targetIds);
+      }
       payload.normalizedFindings.forEach((finding, index) => {
-        findings.push(toFinding(observation, finding, index));
+        const candidate = toFinding(observation, finding, index);
+        findings.push(candidate);
+        if (!targetIds) {
+          unboundFindingCount++;
+          return;
+        }
+        if (!Array.isArray(finding.relatedTargetComparisons))
+          throw new Error('review_related_target_matrix_invalid');
+        const comparisons = finding.relatedTargetComparisons.map(
+          (value: unknown): RelatedTargetSource['comparisons'][number] => {
+            if (
+              !isRecord(value) ||
+              typeof value.targetId !== 'string' ||
+              (value.verdict !== 'same' &&
+                value.verdict !== 'different' &&
+                value.verdict !== 'uncertain') ||
+              Object.keys(value).sort().join(',') !== 'targetId,verdict'
+            )
+              throw new Error('review_related_target_matrix_invalid');
+            return { targetId: value.targetId, verdict: value.verdict };
+          }
+        );
+        relatedTargetSources.push({
+          observationId: observation.observationId,
+          findingIndex: index,
+          providerVoteIdentityHash: observation.providerVoteIdentityHash,
+          sourceFindingId: candidate.sourceFindingId,
+          comparisons,
+        });
       });
       for (const revalidation of payload.normalizedLifecycleRevalidations) {
         revalidations.push(toRevalidation(observation, revalidation));
       }
     }
+
+    if (relatedTargetSets.size > 0 && unboundFindingCount > 0)
+      throw new Error('review_related_target_unbound_observation');
 
     const requiredAssignments = assignments.filter(
       (assignment) =>
@@ -566,6 +637,14 @@ class ProductionReviewProjectionCommandFactory implements ReviewProjectionComman
         : {}),
       ...(providerFailure ? { providerFailure } : {}),
       ...(reviewerModels.length ? { reviewerModels } : {}),
+      ...(relatedTargetSets.size > 0
+        ? {
+            relatedTarget: {
+              sources: relatedTargetSources,
+              targetSetsByObservation: relatedTargetSets,
+            },
+          }
+        : {}),
       currentFindings: Object.freeze(
         findings.sort((left, right) =>
           compareCodeUnits(left.sourceFindingId, right.sourceFindingId)

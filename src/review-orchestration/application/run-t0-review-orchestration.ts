@@ -862,6 +862,12 @@ export class RunT0ReviewOrchestration {
             workSlotId: workSlot.workSlotId,
             observation: outcome.observation,
             coverageManifest: outcome.coverageManifest,
+            ...(outcome.relatedTargetContextCanonicalJson !== undefined
+              ? {
+                  relatedTargetContextCanonicalJson:
+                    outcome.relatedTargetContextCanonicalJson,
+                }
+              : {}),
           });
           this.dependencies.progress?.report({
             type: 'accepted',
@@ -1680,6 +1686,7 @@ export class RunT0ReviewOrchestration {
   }): Promise<{
     readonly observation?: AcceptedReviewObservation;
     readonly coverageManifest?: ReviewPromptCoverageManifest;
+    readonly relatedTargetContextCanonicalJson?: string;
     readonly exhaustionReason?: ReviewWorkSlotExhaustionReason;
     readonly streamVersion: string;
     readonly attemptOrdinal?: number;
@@ -1697,6 +1704,7 @@ export class RunT0ReviewOrchestration {
         : undefined);
     let streamVersion = input.execution.streamVersion;
     let exhaustionManifest: ProviderInvocationManifest | null = null;
+    let exhaustionRelatedTargetAdmission: PreparedReviewInvocation['relatedTargetAdmission'];
     let handledInvestigationOrdinal: number | null = null;
     for (
       let attemptOrdinal = 1;
@@ -1719,6 +1727,7 @@ export class RunT0ReviewOrchestration {
           await this.dependencies.invocations.prepare({
             workSlot: input.workSlot,
             attemptOrdinal,
+            executionId: input.execution.executionId,
             ...(reviewerSignal ? { signal: reviewerSignal } : {}),
             ...(originalManifest ? { originalManifest } : {}),
           });
@@ -1752,6 +1761,14 @@ export class RunT0ReviewOrchestration {
           return {
             observation: reused.observation,
             coverageManifest: authoritativeInvocation.coverageManifest,
+            ...(authoritativeInvocation.manifestFacts
+              .relatedTargetContextCanonicalJson !== undefined
+              ? {
+                  relatedTargetContextCanonicalJson:
+                    authoritativeInvocation.manifestFacts
+                      .relatedTargetContextCanonicalJson,
+                }
+              : {}),
             streamVersion: reused.streamVersion,
             attemptOrdinal,
           };
@@ -1897,6 +1914,7 @@ export class RunT0ReviewOrchestration {
           ? selectedInvestigationCandidate.observation
           : null;
         exhaustionManifest = manifest;
+        exhaustionRelatedTargetAdmission = invocation.relatedTargetAdmission;
 
         if (selectedInvestigationCandidate) {
           const reusedInvestigation = await this.trySatisfyFromLookup({
@@ -1909,6 +1927,14 @@ export class RunT0ReviewOrchestration {
             return {
               observation: reusedInvestigation.observation,
               coverageManifest: invocation.coverageManifest,
+              ...(invocation.manifestFacts.relatedTargetContextCanonicalJson !==
+              undefined
+                ? {
+                    relatedTargetContextCanonicalJson:
+                      invocation.manifestFacts
+                        .relatedTargetContextCanonicalJson,
+                  }
+                : {}),
               streamVersion: reusedInvestigation.streamVersion,
             };
           }
@@ -1993,6 +2019,14 @@ export class RunT0ReviewOrchestration {
               return {
                 observation: joined.observation,
                 coverageManifest: invocation.coverageManifest,
+                ...(invocation.manifestFacts
+                  .relatedTargetContextCanonicalJson !== undefined
+                  ? {
+                      relatedTargetContextCanonicalJson:
+                        invocation.manifestFacts
+                          .relatedTargetContextCanonicalJson,
+                    }
+                  : {}),
                 streamVersion: joined.streamVersion,
               };
             }
@@ -2010,6 +2044,9 @@ export class RunT0ReviewOrchestration {
               execution: { ...input.execution, streamVersion },
               workSlot: input.workSlot,
               manifest,
+              ...(invocation.relatedTargetAdmission
+                ? { relatedTargetAdmission: invocation.relatedTargetAdmission }
+                : {}),
               acquireRequestId,
               ownerIdHash: input.ownerIdHash,
             });
@@ -2331,6 +2368,13 @@ export class RunT0ReviewOrchestration {
           return {
             observation,
             coverageManifest: invocation.coverageManifest,
+            ...(invocation.manifestFacts.relatedTargetContextCanonicalJson !==
+            undefined
+              ? {
+                  relatedTargetContextCanonicalJson:
+                    invocation.manifestFacts.relatedTargetContextCanonicalJson,
+                }
+              : {}),
             streamVersion,
             attemptOrdinal,
           };
@@ -2357,6 +2401,9 @@ export class RunT0ReviewOrchestration {
       authorization: input.authorization,
       execution: { ...input.execution, streamVersion },
       manifest: exhaustionManifest,
+      ...(exhaustionRelatedTargetAdmission
+        ? { relatedTargetAdmission: exhaustionRelatedTargetAdmission }
+        : {}),
       ownerIdHash: input.ownerIdHash,
       revision: input.revision,
       workSlot: input.workSlot,
@@ -2375,6 +2422,7 @@ export class RunT0ReviewOrchestration {
     readonly authorization: ReviewRunAuthorization;
     readonly execution: ReviewExecutionAdmission;
     readonly manifest: ProviderInvocationManifest;
+    readonly relatedTargetAdmission?: PreparedReviewInvocation['relatedTargetAdmission'];
     readonly ownerIdHash: string;
     readonly revision: ReviewRevisionFacts;
     readonly workSlot: ReviewWorkSlotPlan;
@@ -2384,6 +2432,7 @@ export class RunT0ReviewOrchestration {
     );
     const waitSignal = reviewerSignal ?? this.dependencies.signal;
     let manifest = input.manifest;
+    let relatedTargetAdmission = input.relatedTargetAdmission;
     const busyPollBudget = this.providerLaneBusyPollBudget();
     for (
       let busyPollCount = 0;
@@ -2409,6 +2458,7 @@ export class RunT0ReviewOrchestration {
           execution: input.execution,
           workSlot: input.workSlot,
           manifest,
+          ...(relatedTargetAdmission ? { relatedTargetAdmission } : {}),
           acquireRequestId,
           ownerIdHash: input.ownerIdHash,
         });
@@ -2432,6 +2482,7 @@ export class RunT0ReviewOrchestration {
         const invocation = await this.dependencies.invocations.prepare({
           workSlot: input.workSlot,
           attemptOrdinal: input.workSlot.attemptBudget + 1,
+          executionId: input.execution.executionId,
           ...(reviewerSignal ? { signal: reviewerSignal } : {}),
         });
         manifest =
@@ -2439,6 +2490,7 @@ export class RunT0ReviewOrchestration {
             invocation
           );
         validateManifest(manifest);
+        relatedTargetAdmission = invocation.relatedTargetAdmission;
         const preparedManifest = JSON.parse(manifest.manifestCanonicalJson) as {
           readonly memoryBundleHash?: unknown;
         };
@@ -2545,6 +2597,33 @@ export class RunT0ReviewOrchestration {
       throw new Error('review_orchestration_unattached_manifest_mismatch');
     if (!isOriginalAcceptedManifest(input, input.manifest))
       await this.assertMemoryEligible(input.invocation);
+    if (
+      input.invocation.manifestFacts.relatedTargetContextCanonicalJson !==
+        undefined &&
+      input.restoredSlot.state === RestoredReviewWorkSlotState.Satisfied
+    ) {
+      const readback =
+        this.dependencies.controlPlane.readRelatedTargetAttachedObservation;
+      const expectedObservationRefId =
+        input.restoredSlot.acceptedObservationRefId;
+      if (!readback || !expectedObservationRefId || hint)
+        throw new Error('review_related_target_restore_unavailable');
+      const observation = await readback.call(this.dependencies.controlPlane, {
+        authorization: input.authorization,
+        execution: input.execution,
+        workSlot: input.workSlot,
+        planHash: input.planHash,
+        manifest: input.manifest,
+        expectedObservationRefId,
+      });
+      await this.assertRevisionCurrent(input.revision);
+      validateObservationAgainstLimits(observation, input.authorization.limits);
+      input.onEvent({
+        type: ReviewOrchestrationEventType.SlotSatisfied,
+        workSlotId: input.workSlot.workSlotId,
+      });
+      return { observation, streamVersion: input.execution.streamVersion };
+    }
     const lookup = await this.dependencies.controlPlane.lookupEvidence({
       authorization: input.authorization,
       execution: input.execution,

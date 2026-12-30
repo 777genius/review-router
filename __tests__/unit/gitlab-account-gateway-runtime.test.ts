@@ -1,3 +1,4 @@
+import { canonicalJson } from '../../src/review-investigation/domain/canonical-json';
 import { runGitLabAccountGatewayRuntime } from '../../src/codex-oauth/gitlab-account-gateway-runtime';
 import { parseAdmittedRuntimeConfig } from '../../src/control-plane/runtime-config';
 import { readApprovedReviewAgent } from '../../src/control-plane/approved-review-agent';
@@ -78,6 +79,8 @@ const secretKeys = [
 const saved = new Map<string, string | undefined>();
 const reviewer = {
   reviewerId: 'primary',
+  providerIndex: 0,
+  requestedModel: 'synthetic-model',
   providerVoteIdentityHash: 'a'.repeat(64),
   agentProfile: { agentKind: 'codex' },
 };
@@ -137,6 +140,36 @@ afterEach(() => {
 
 describe('protected GitLab account gateway runtime', () => {
   it('runs the existing engine with its captured reviewer and closes the parent gateway', async () => {
+    const dispatchCapability = {
+      extensionId: 'review-model-dispatch.v2',
+      version: 2,
+      routeIdentityHash: 'a'.repeat(64),
+      transport: 'account_gateway',
+      wireProtocol: 'openai-responses',
+      outputTokenLimit: 'upstream_request',
+      providerIndex: 0,
+      model: 'synthetic-model',
+      deadline: '2030-01-01T00:00:00.000Z',
+      maxRequests: 2,
+      maxConcurrentRequests: 1,
+      maxRequestBytes: 64000,
+      maxResponseBytes: 64000,
+      maxOutputTokens: 100,
+    };
+    const runtimeConfig = {
+      protocolVersion: 1 as const,
+      configVersion: 1,
+      runtimeEnv: {
+        [reviewerPlanContract.runtimeEnvKey]: '{}',
+        REVIEW_ROUTER_RELATED_TARGET_CONTEXT_REQUIRED: '1',
+        REVIEW_ROUTER_RELATED_TARGET_CONTEXT_CAPABILITY_JSON:
+          '{"test":"capability"}',
+        REVIEW_ROUTER_MODEL_DISPATCH_CAPABILITIES_JSON: canonicalJson({
+          primary: dispatchCapability,
+        }),
+      },
+    };
+    jest.mocked(parseAdmittedRuntimeConfig).mockReturnValue(runtimeConfig);
     const close = jest.fn().mockResolvedValue({ httpStatus: 200 }),
       cancel = jest.fn(),
       cleanup = jest.fn().mockResolvedValue(undefined);
@@ -146,6 +179,9 @@ describe('protected GitLab account gateway runtime', () => {
     jest
       .mocked(prepareAccountGatewayReviewerSession)
       .mockImplementation(async (options) => {
+        const setModelDispatch = jest.fn();
+        options.configureTransport?.({ setModelDispatch } as never);
+        expect(setModelDispatch).toHaveBeenCalledTimes(1);
         options.registerTransport({ cancelInference: cancel } as never);
         options.registerCleanup(cleanup);
         return {
@@ -166,9 +202,29 @@ describe('protected GitLab account gateway runtime', () => {
         headSha: auth.facts.headSha,
         accountGateway: expect.objectContaining({
           controlPlane: expect.anything(),
+          runtimeConfig: expect.objectContaining({
+            runtimeEnv: expect.objectContaining({
+              REVIEW_ROUTER_RELATED_TARGET_CONTEXT_REQUIRED: '1',
+              REVIEW_ROUTER_RELATED_TARGET_CONTEXT_CAPABILITY_JSON:
+                '{"test":"capability"}',
+            }),
+          }),
           reviewers: expect.any(Array),
         }),
       })
+    );
+    expect(prepareAccountGatewayReviewerSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        runtimeConfig: expect.objectContaining({
+          runtimeEnv: expect.objectContaining({
+            REVIEW_ROUTER_MODEL_DISPATCH_CAPABILITY_JSON:
+              canonicalJson(dispatchCapability),
+          }),
+        }),
+      })
+    );
+    expect(PreparedModelDispatch).toHaveBeenCalledWith(
+      expect.objectContaining({ capability: dispatchCapability })
     );
     expect(JSON.stringify(runWithSource.mock.calls)).not.toContain(
       'parent-only'
@@ -176,6 +232,122 @@ describe('protected GitLab account gateway runtime', () => {
     expect(close).toHaveBeenCalledWith('completed');
     expect(cleanup).toHaveBeenCalledTimes(1);
   });
+  it('binds a separate dispatch controller before each reviewer session', async () => {
+    const second = {
+      ...reviewer,
+      reviewerId: 'second',
+      providerIndex: 1,
+      requestedModel: 'model-two',
+      providerVoteIdentityHash: 'b'.repeat(64),
+    };
+    jest.mocked(parseReviewReviewerPlan).mockReturnValue({
+      primaryReviewerId: reviewer.reviewerId,
+      reviewers: [reviewer, second],
+    } as never);
+    jest
+      .mocked(
+        ReviewActionV2ControlPlaneAdapter.fromExistingAuthorizationReceipt
+      )
+      .mockReturnValue({
+        currentAuthorization: () => ({
+          ...auth,
+          facts: {
+            ...auth.facts,
+            providerVoteLanes: [
+              {
+                providerKind: 'codex',
+                providerVoteIdentityHash: reviewer.providerVoteIdentityHash,
+              },
+              {
+                providerKind: 'codex',
+                providerVoteIdentityHash: second.providerVoteIdentityHash,
+              },
+            ],
+          },
+        }),
+      } as never);
+    const cap = (providerIndex: number, model: string) => ({
+      extensionId: 'review-model-dispatch.v2',
+      version: 2,
+      routeIdentityHash: 'a'.repeat(64),
+      transport: 'account_gateway',
+      wireProtocol: 'openai-responses',
+      outputTokenLimit: 'upstream_request',
+      providerIndex,
+      model,
+      deadline: '2030-01-01T00:00:00.000Z',
+      maxRequests: 2,
+      maxConcurrentRequests: 1,
+      maxRequestBytes: 64000,
+      maxResponseBytes: 64000,
+      maxOutputTokens: 100,
+    });
+    const c1 = cap(0, reviewer.requestedModel),
+      c2 = cap(1, second.requestedModel);
+    jest.mocked(parseAdmittedRuntimeConfig).mockReturnValue({
+      protocolVersion: 1,
+      configVersion: 1,
+      runtimeEnv: {
+        [reviewerPlanContract.runtimeEnvKey]: '{}',
+        REVIEW_ROUTER_RELATED_TARGET_CONTEXT_REQUIRED: '1',
+        REVIEW_ROUTER_MODEL_DISPATCH_CAPABILITIES_JSON: canonicalJson({
+          primary: c1,
+          second: c2,
+        }),
+      },
+    });
+    jest.mocked(AccountGatewayModelTransport).mockImplementation(
+      () =>
+        ({
+          close: jest.fn().mockResolvedValue({ httpStatus: 200 }),
+          cancelInference: jest.fn(),
+        }) as never
+    );
+    const bound: string[] = [];
+    jest
+      .mocked(prepareAccountGatewayReviewerSession)
+      .mockImplementation(async (options) => {
+        const setModelDispatch = jest.fn();
+        options.configureTransport?.({ setModelDispatch } as never);
+        expect(setModelDispatch).toHaveBeenCalledTimes(1);
+        bound.push(options.reviewer.reviewerId);
+        return { reviewer: options.reviewer, modelTransport: {} } as never;
+      });
+    const runWithSource = jest.fn().mockResolvedValue({ outcome: 'completed' });
+    jest
+      .mocked(ProductionT0ReviewRunner)
+      .mockImplementation(() => ({ runWithSource }) as never);
+    await expect(runGitLabAccountGatewayRuntime(input)).resolves.toEqual({
+      outcome: 'completed',
+    });
+    expect(bound).toEqual(['primary', 'second']);
+    expect(PreparedModelDispatch).toHaveBeenCalledTimes(2);
+    expect(PreparedModelDispatch).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ capability: c1 })
+    );
+    expect(PreparedModelDispatch).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ capability: c2 })
+    );
+  });
+
+  it('refuses required R01 before reviewer or model transport when the map is absent', async () => {
+    jest.mocked(parseAdmittedRuntimeConfig).mockReturnValue({
+      protocolVersion: 1,
+      configVersion: 1,
+      runtimeEnv: {
+        [reviewerPlanContract.runtimeEnvKey]: '{}',
+        REVIEW_ROUTER_RELATED_TARGET_CONTEXT_REQUIRED: '1',
+      },
+    });
+    await expect(runGitLabAccountGatewayRuntime(input)).rejects.toThrow(
+      'review_related_model_dispatch_invalid'
+    );
+    expect(prepareAccountGatewayReviewerSession).not.toHaveBeenCalled();
+    expect(AccountGatewayModelTransport).not.toHaveBeenCalled();
+  });
+
   it.each(['close', 'cleanup'])(
     'does not report success when %s is unconfirmed',
     async (failure) => {
@@ -199,7 +371,9 @@ describe('protected GitLab account gateway runtime', () => {
       jest.mocked(ProductionT0ReviewRunner).mockImplementation(
         () =>
           ({
-            runWithSource: jest.fn().mockResolvedValue({ outcome: 'completed' }),
+            runWithSource: jest
+              .fn()
+              .mockResolvedValue({ outcome: 'completed' }),
           }) as never
       );
       await expect(runGitLabAccountGatewayRuntime(input)).rejects.toThrow(

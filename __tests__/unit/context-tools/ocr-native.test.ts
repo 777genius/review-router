@@ -59,7 +59,7 @@ const nativeTest = binary ? test : test.skip;
 const candidateManifest = fs.readFileSync(
   path.resolve(
     __dirname,
-    '../../../tools/ocr/qualifications/unified-model-routes-v3.manifest'
+    '../../../tools/ocr/qualifications/related-target-context-v1.manifest'
   ),
   'utf8'
 );
@@ -70,6 +70,8 @@ if (!candidateDigest) throw new Error('qualified_ocr_manifest_digest_missing');
 const approvedDigests = new Set([
   // Keep the previously qualified immutable rr.3 executable valid.
   '2f62d6fbb326e74d0fe9377f0224f1b56520bcefee688c58073fa1a30e45f1c9',
+  // Previously qualified rr.6 remains supported.
+  '9dd5f115747d24100f0767133a3288d268f3bc399675f5b826e7a867d101ee5c',
   candidateDigest,
 ]);
 /** Uses a synthetic local model endpoint; external opt-in MCP servers are real. */

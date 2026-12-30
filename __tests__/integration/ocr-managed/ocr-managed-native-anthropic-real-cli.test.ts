@@ -1,4 +1,4 @@
-/** Real rr.6 binary against native Messages fixtures, never a paid provider. */
+/** Qualified native OCR binary against synthetic Messages fixtures, never a paid provider. */
 import { execFileSync } from 'child_process';
 import { createServer } from 'http';
 import * as fs from 'fs';
@@ -23,10 +23,11 @@ const binary =
   path.resolve(__dirname, '../../../tools/ocr/out/opencodereview');
 let available = false;
 try {
-  available = execFileSync(binary, ['--version'], {
+  const version = execFileSync(binary, ['--version'], {
     encoding: 'utf8',
     timeout: 10_000,
-  }).includes('1.13.1-rr.6');
+  });
+  available = /\b1\.13\.1-rr\.[67]\b/.test(version);
 } catch {
   /* Optional build artifact; required jobs fail explicitly below. */
 }

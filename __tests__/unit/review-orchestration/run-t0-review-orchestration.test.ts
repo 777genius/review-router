@@ -2352,6 +2352,95 @@ describe('RunT0ReviewOrchestration', () => {
     );
   });
 
+  it('restores attached related-target evidence without lookup, model, lease or attach', async () => {
+    const fixture = createFixture();
+    const workSlot = fixture.command.workSlots[0]!;
+    const prepared = await fixture.dependencies.invocations.prepare({
+      workSlot,
+      attemptOrdinal: 1,
+    });
+    const context = '{"targets":[],"version":1}';
+    jest.mocked(fixture.dependencies.invocations.prepare).mockResolvedValue({
+      ...prepared,
+      manifestFacts: {
+        ...prepared.manifestFacts,
+        relatedTargetContextCanonicalJson: context,
+      },
+    });
+    const ref = observationRef(
+      'execution-1',
+      'slot-1',
+      acceptedObservation.observationId
+    );
+    fixture.controlPlane.startExecution.mockResolvedValue(
+      restoredAdmission(fixture.command, {
+        state: RestoredReviewWorkSlotState.Satisfied,
+        acceptedObservationRefId: ref,
+      })
+    );
+    const readback = jest.fn().mockResolvedValue(acceptedObservation);
+    Object.assign(fixture.controlPlane, {
+      readRelatedTargetAttachedObservation: readback,
+    });
+
+    const result = await fixture.useCase.execute(fixture.command);
+    expect(result.status).toBe(ReviewOrchestrationResultStatus.Completed);
+    expect(readback).toHaveBeenCalledWith(
+      expect.objectContaining({ expectedObservationRefId: ref })
+    );
+    expect(fixture.controlPlane.lookupEvidence).not.toHaveBeenCalled();
+    expect(fixture.dependencies.invocations.execute).not.toHaveBeenCalled();
+    expect(fixture.controlPlane.acquireInvocationLease).not.toHaveBeenCalled();
+    expect(fixture.controlPlane.attachObservation).not.toHaveBeenCalled();
+    expect(fixture.dependencies.projectionBuilder.build).toHaveBeenCalledWith(
+      expect.objectContaining({
+        acceptedEvidence: [
+          expect.objectContaining({
+            relatedTargetContextCanonicalJson: context,
+          }),
+        ],
+      })
+    );
+  });
+
+  it('does not retry the model when authenticated related-target readback fails', async () => {
+    const fixture = createFixture();
+    const workSlot = fixture.command.workSlots[0]!;
+    const prepared = await fixture.dependencies.invocations.prepare({
+      workSlot,
+      attemptOrdinal: 1,
+    });
+    jest.mocked(fixture.dependencies.invocations.prepare).mockResolvedValue({
+      ...prepared,
+      manifestFacts: {
+        ...prepared.manifestFacts,
+        relatedTargetContextCanonicalJson: '{"targets":[],"version":1}',
+      },
+    });
+    const ref = observationRef(
+      'execution-1',
+      'slot-1',
+      acceptedObservation.observationId
+    );
+    fixture.controlPlane.startExecution.mockResolvedValue(
+      restoredAdmission(fixture.command, {
+        state: RestoredReviewWorkSlotState.Satisfied,
+        acceptedObservationRefId: ref,
+      })
+    );
+    Object.assign(fixture.controlPlane, {
+      readRelatedTargetAttachedObservation: jest
+        .fn()
+        .mockRejectedValue(new Error('readback_denied')),
+    });
+    const result = await fixture.useCase.execute(fixture.command);
+    expect(result.status).not.toBe(ReviewOrchestrationResultStatus.Completed);
+    expect(fixture.controlPlane.lookupEvidence).not.toHaveBeenCalled();
+    expect(fixture.dependencies.invocations.execute).not.toHaveBeenCalled();
+    expect(fixture.controlPlane.acquireInvocationLease).not.toHaveBeenCalled();
+    expect(fixture.controlPlane.attachObservation).not.toHaveBeenCalled();
+  });
+
   it('rejects a restored observation with the wrong identity', async () => {
     const fixture = createFixture();
     fixture.controlPlane.lookupEvidence.mockResolvedValue({
@@ -3322,6 +3411,7 @@ describe('RunT0ReviewOrchestration', () => {
       {
         workSlot: fixture.command.workSlots[0],
         attemptOrdinal: 1,
+        executionId: 'execution-1',
       }
     );
     expect(fixture.dependencies.invocations.prepare).toHaveBeenNthCalledWith(
@@ -3329,9 +3419,31 @@ describe('RunT0ReviewOrchestration', () => {
       {
         workSlot: fixture.command.workSlots[0],
         attemptOrdinal: 2,
+        executionId: 'execution-1',
       }
     );
     expect(fixture.controlPlane.commitEvidence).toHaveBeenCalledTimes(1);
+  });
+
+  it('passes the prepared related-target verification inputs to lease admission', async () => {
+    const fixture = createFixture();
+    const prepare = (
+      fixture.dependencies.invocations.prepare as jest.Mock
+    ).getMockImplementation()!;
+    const admission = {
+      semanticPreimage: '{"contract":"ocr-semantic-identity.v1"}',
+      ruleText: '{"rules":[]}',
+    };
+    (fixture.dependencies.invocations.prepare as jest.Mock).mockImplementation(
+      async (input) => ({
+        ...(await prepare(input)),
+        relatedTargetAdmission: admission,
+      })
+    );
+    await fixture.useCase.execute(fixture.command);
+    expect(fixture.controlPlane.acquireInvocationLease).toHaveBeenCalledWith(
+      expect.objectContaining({ relatedTargetAdmission: admission })
+    );
   });
 
   it('keeps retry decisions independent from failure diagnostics', async () => {
@@ -5021,6 +5133,32 @@ describe('RunT0ReviewOrchestration', () => {
     expect(fixture.dependencies.delay.sleep).toHaveBeenCalledWith(500);
     expect(fixture.dependencies.invocations.execute).toHaveBeenCalledTimes(1);
   });
+
+  it.each(['issuer', 'lease'] as const)(
+    'never calls a model when related target %s admission rejects',
+    async (phase) => {
+      const fixture = createFixture({ maxAttempts: 1 });
+      if (phase === 'issuer') {
+        jest
+          .mocked(fixture.dependencies.invocations.prepare)
+          .mockRejectedValue(
+            new Error('review_related_target_release_unqualified')
+          );
+      } else {
+        fixture.controlPlane.acquireInvocationLease.mockRejectedValue(
+          new Error('review_related_target_release_unqualified')
+        );
+      }
+      await fixture.useCase.execute(fixture.command);
+      expect(fixture.dependencies.invocations.execute).not.toHaveBeenCalled();
+      expect(fixture.controlPlane.commitEvidence).not.toHaveBeenCalled();
+      expect(fixture.controlPlane.requestPublication).not.toHaveBeenCalled();
+      if (phase === 'issuer')
+        expect(
+          fixture.controlPlane.acquireInvocationLease
+        ).not.toHaveBeenCalled();
+    }
+  );
 
   it('marks a persistently busy required lease as blocking partial coverage', async () => {
     const fixture = createFixture({ maxAttempts: 1 });

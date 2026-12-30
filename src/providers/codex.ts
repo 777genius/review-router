@@ -157,6 +157,15 @@ const REVIEW_OUTPUT_CONTRACT = [
   'The "suggestion" field is required; use null unless there is an exact safe replacement.',
 ] as const;
 
+function reviewOutputContract(relatedTargetMode: boolean): readonly string[] {
+  if (!relatedTargetMode) return REVIEW_OUTPUT_CONTRACT;
+  return REVIEW_OUTPUT_CONTRACT.map((line) =>
+    line.startsWith('Each finding object must contain exactly these fields:')
+      ? 'Each finding object must contain exactly these fields: "file", "startLine", "line", "endLine", "severity", "title", "message", "suggestion", and "related_target_comparisons".'
+      : line
+  );
+}
+
 type CodexAgenticAudit = {
   commandExecutions: number;
   readOnlyExplorationCommands: number;
@@ -169,6 +178,7 @@ type CodexPreparedRequest = {
   readonly cwd: string;
   readonly argsTemplate: readonly string[];
   readonly outputSchema: unknown;
+  readonly relatedTargetIds?: readonly string[];
   readonly validateOutputLocally: boolean;
   readonly environment: Readonly<NodeJS.ProcessEnv>;
   readonly eventAudit: boolean;
@@ -417,8 +427,24 @@ export class CodexProvider extends Provider {
     prompt: string,
     timeoutMs: number,
     executionPolicy?: ProviderExecutionPolicy,
-    contextGateway?: CodexContextGatewayInvocationConfig
+    contextGateway?: CodexContextGatewayInvocationConfig,
+    relatedTargetIds?: readonly string[],
+    relatedTargetSuffix?: string
   ): Promise<PreparedProviderInvocation<CodexPreparedRequest>> {
+    const frozenTargetIds =
+      relatedTargetIds === undefined
+        ? undefined
+        : Object.freeze([...relatedTargetIds]);
+    if (
+      (frozenTargetIds === undefined) !== (relatedTargetSuffix === undefined) ||
+      (relatedTargetSuffix !== undefined &&
+        !relatedTargetSuffix.startsWith(
+          '\n\n[ReviewRouter related-target-context.v1]\n'
+        ))
+    )
+      throw new Error('review_related_context_suffix_invalid');
+    // Validate and freeze the target set before any await, including the empty set.
+    const outputSchema = buildReviewFindingsSchema(frozenTargetIds);
     this.requireModelProviderCredential();
     if (contextGateway) this.validateContextGatewayConfig(contextGateway);
     const effectiveTimeoutMs =
@@ -435,15 +461,23 @@ export class CodexProvider extends Provider {
     const agenticContext = contextGateway
       ? true
       : this.shouldUseAgenticContext();
-    const finalPrompt = contextGateway
+    const wrappedPrompt = contextGateway
       ? this.wrapContextGatewayReviewPrompt(
           prompt,
           contextGateway.enabledTools,
-          contextGateway.gatewayPolicyVersion
+          contextGateway.gatewayPolicyVersion,
+          frozenTargetIds !== undefined
         )
       : agenticContext
-        ? await this.wrapAgenticReviewPrompt(prompt)
-        : this.wrapPromptOnlyReviewPrompt(prompt);
+        ? await this.wrapAgenticReviewPrompt(
+            prompt,
+            frozenTargetIds !== undefined
+          )
+        : this.wrapPromptOnlyReviewPrompt(
+            prompt,
+            frozenTargetIds !== undefined
+          );
+    const finalPrompt = wrappedPrompt + (relatedTargetSuffix ?? '');
     // Gateway sessions prove exploration through their authenticated transcript.
     // The legacy audit only understands shell command events.
     const auditMode =
@@ -479,7 +513,6 @@ export class CodexProvider extends Provider {
       ...(contextGateway?.runtimeEnvironment ?? {}),
     };
     const environment = this.withoutCredentialEnvironment(fullEnvironment);
-    const outputSchema = this.buildFindingsSchema();
     const validateOutputLocally = !supportsCliOutputSchema(
       frozenCliConfig.modelProvider
     );
@@ -502,6 +535,9 @@ export class CodexProvider extends Provider {
       cwd,
       argsTemplate,
       outputSchema,
+      ...(frozenTargetIds === undefined
+        ? {}
+        : { relatedTargetIds: frozenTargetIds }),
       validateOutputLocally,
       environment,
       eventAudit,
@@ -633,7 +669,11 @@ export class CodexProvider extends Provider {
     if (request.validateOutputLocally) {
       assertJsonMatchesSchema(content, request.outputSchema, 'review');
     }
-    const parsed = this.parseNonEmptyReviewContent(content, runResult.stderr);
+    const parsed = this.parseNonEmptyReviewContent(
+      content,
+      runResult.stderr,
+      request.relatedTargetIds
+    );
     this.assertNoPlaceholderFindings(parsed.findings);
     const actualModel = this.resolveEffectiveActualModel(
       runResult.actualModelObservation,
@@ -1196,14 +1236,15 @@ export class CodexProvider extends Provider {
 
   private parseNonEmptyReviewContent(
     content: string,
-    stderr: string
+    stderr: string,
+    relatedTargetIds?: readonly string[]
   ): ParsedReviewOutput {
     if (!content) {
       throw new Error(
         `Codex CLI returned no output${stderr ? `; stderr: ${stderr.slice(0, 200)}` : ''}`
       );
     }
-    return parseReviewOutputStrict(content, 'Codex CLI');
+    return parseReviewOutputStrict(content, 'Codex CLI', relatedTargetIds);
   }
 
   private shouldRetryForMissingAgenticExploration(
@@ -1432,7 +1473,8 @@ export class CodexProvider extends Provider {
   private wrapContextGatewayReviewPrompt(
     prompt: string,
     enabledTools: readonly string[],
-    gatewayPolicyVersion?: string
+    gatewayPolicyVersion?: string,
+    relatedTargetMode = false
   ): string {
     return [
       'You are running as review-router inside GitHub Actions.',
@@ -1458,11 +1500,14 @@ export class CodexProvider extends Provider {
       prompt,
       '</deterministic_review_prompt>',
       '',
-      ...REVIEW_OUTPUT_CONTRACT,
+      ...reviewOutputContract(relatedTargetMode),
     ].join('\n');
   }
 
-  private async wrapAgenticReviewPrompt(prompt: string): Promise<string> {
+  private async wrapAgenticReviewPrompt(
+    prompt: string,
+    relatedTargetMode = false
+  ): Promise<string> {
     const contextSeed = await this.buildRepositoryContextSeed(prompt);
 
     return [
@@ -1500,13 +1545,16 @@ export class CodexProvider extends Provider {
       prompt,
       '</deterministic_review_prompt>',
       '',
-      ...REVIEW_OUTPUT_CONTRACT,
+      ...reviewOutputContract(relatedTargetMode),
     ]
       .filter((line) => line !== undefined)
       .join('\n');
   }
 
-  private wrapPromptOnlyReviewPrompt(prompt: string): string {
+  private wrapPromptOnlyReviewPrompt(
+    prompt: string,
+    relatedTargetMode = false
+  ): string {
     return [
       'Use the deterministic PR context below. Do not assume access to extra context.',
       '',
@@ -1514,12 +1562,8 @@ export class CodexProvider extends Provider {
       prompt,
       '</deterministic_review_prompt>',
       '',
-      ...REVIEW_OUTPUT_CONTRACT,
+      ...reviewOutputContract(relatedTargetMode),
     ].join('\n');
-  }
-
-  private buildFindingsSchema(): unknown {
-    return buildReviewFindingsSchema();
   }
 
   private buildSafeEnv(

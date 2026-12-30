@@ -169843,6 +169843,30 @@ async function verifyApprovedOcrBinary(input) {
 }
 var OCR_BINARY_ASSET_LIMIT_BYTES = 128 * 1024 * 1024;
 var OCR_BINARY_ASSET_DOWNLOAD_TIMEOUT_MS = 12e4;
+var MANAGED_OCR_BINARY = "/usr/local/lib/reviewrouter-managed-ocr";
+var MANAGED_OCR_PROFILE = "ocr-related-target-v1";
+async function installedManagedOcrBinary() {
+  try {
+    await fs25.lstat(MANAGED_OCR_BINARY);
+  } catch (error4) {
+    if (error4.code === "ENOENT") return void 0;
+    throw error4;
+  }
+  for (const component of [
+    "/",
+    "/usr",
+    "/usr/local",
+    "/usr/local/lib",
+    MANAGED_OCR_BINARY
+  ]) {
+    const info3 = await fs25.lstat(component);
+    const binary2 = component === MANAGED_OCR_BINARY;
+    if (info3.isSymbolicLink() || info3.uid !== 0 || (info3.mode & 18) !== 0 || (binary2 ? !info3.isFile() || (info3.mode & 4095) !== 365 : !info3.isDirectory())) {
+      throw new Error("review_action_v2_ocr_installed_binary_untrusted");
+    }
+  }
+  return MANAGED_OCR_BINARY;
+}
 async function resolveApprovedOcrBinary(input) {
   const env = input.env ?? process.env;
   input.signal?.throwIfAborted();
@@ -169855,6 +169879,19 @@ async function resolveApprovedOcrBinary(input) {
   }
   if (process.platform !== "linux" || process.arch !== "x64") {
     throw new Error("review_action_v2_ocr_asset_platform_unsupported");
+  }
+  if (input.approvedAgent.profileRef === MANAGED_OCR_PROFILE) {
+    const installed = await installedManagedOcrBinary();
+    if (installed) {
+      return {
+        binaryPath: await verifyApprovedOcrBinary({
+          ...input,
+          env: { ...env, REVIEWROUTER_OCR_BINARY: installed }
+        }),
+        cleanup: async () => {
+        }
+      };
+    }
   }
   const { packageVersion, binarySha256 } = input.approvedAgent;
   if (packageVersion.length > 128 || !/^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?$/u.test(packageVersion) || !/^[a-f0-9]{64}$/u.test(binarySha256)) {

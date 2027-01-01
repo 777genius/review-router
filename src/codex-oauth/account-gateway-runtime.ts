@@ -5,6 +5,10 @@ import {
 } from '../control-plane/generated/review-action-v2/review-reviewer-plan';
 import { prepareAccountGatewayReviewerSession } from './account-gateway-reviewer-session';
 import {
+  parseRelatedTargetModelDispatchMap,
+  RELATED_TARGET_MODEL_DISPATCH_MAP_ENV,
+} from './related-target-model-dispatch';
+import {
   parseAdmittedRuntimeConfig,
   type AdmittedRuntimeConfig,
 } from '../control-plane/runtime-config';
@@ -229,6 +233,26 @@ async function runAccountGatewayRuntimeInternal(
       capability.runtimeConfig.runtimeEnv[
         reviewModelDispatchContract.capabilityRuntimeEnvKey
       ];
+    const planJson =
+      capability.runtimeConfig.runtimeEnv[reviewerPlanContract.runtimeEnvKey];
+    const reviewerPlan =
+      planJson === undefined ? undefined : parseReviewReviewerPlan(planJson);
+    const dispatchMapJson =
+      capability.runtimeConfig.runtimeEnv[
+        RELATED_TARGET_MODEL_DISPATCH_MAP_ENV
+      ];
+    if (
+      (dispatchMapJson !== undefined && !reviewerPlan) ||
+      (dispatchJson !== undefined && reviewerPlan)
+    )
+      throw new Error('account_gateway_model_dispatch_plan_invalid');
+    const reviewerDispatch =
+      dispatchMapJson !== undefined && reviewerPlan
+        ? parseRelatedTargetModelDispatchMap({
+            raw: dispatchMapJson,
+            reviewers: reviewerPlan.reviewers,
+          })
+        : undefined;
     if (dispatchJson)
       transport.setModelDispatch(
         new PreparedModelDispatch({
@@ -239,10 +263,6 @@ async function runAccountGatewayRuntimeInternal(
         })
       );
     run.signal.throwIfAborted();
-    const planJson =
-      capability.runtimeConfig.runtimeEnv[reviewerPlanContract.runtimeEnvKey];
-    const reviewerPlan =
-      planJson === undefined ? undefined : parseReviewReviewerPlan(planJson);
     let review: CodexOAuthV2ReviewResult;
     if (reviewerPlan) {
       if (
@@ -277,19 +297,47 @@ async function runAccountGatewayRuntimeInternal(
       });
       phase = 'local_transport';
       const reviewers = [];
-      for (const reviewer of reviewerPlan.reviewers)
+      for (const reviewer of reviewerPlan.reviewers) {
+        const selectedDispatch = reviewerDispatch?.get(reviewer.reviewerId);
+        if (reviewerDispatch && !selectedDispatch)
+          throw new Error('account_gateway_model_dispatch_plan_invalid');
+        const laneConfig = selectedDispatch
+          ? Object.freeze({
+              ...capability.runtimeConfig,
+              runtimeEnv: Object.freeze({
+                ...capability.runtimeConfig.runtimeEnv,
+                [reviewModelDispatchContract.capabilityRuntimeEnvKey]:
+                  JSON.stringify(selectedDispatch),
+              }),
+            })
+          : capability.runtimeConfig;
         reviewers.push(
           await prepareAccountGatewayReviewerSession({
             apiUrl: input.apiUrl,
             authorization: () =>
               controlPlane.currentAuthorization().authorizationToken,
-            runtimeConfig: capability.runtimeConfig,
+            runtimeConfig: laneConfig,
             reviewer,
+            ...(selectedDispatch
+              ? {
+                  configureTransport: (child: AccountGatewayModelTransport) =>
+                    child.setModelDispatch(
+                      new PreparedModelDispatch({
+                        apiUrl: input.apiUrl,
+                        capability: selectedDispatch,
+                        authorization: () =>
+                          controlPlane.currentAuthorization(),
+                        fetchImpl: ports.fetchImpl,
+                      })
+                    ),
+                }
+              : {}),
             signal: run.signal,
             registerCleanup: (cleanup) => childCleanups.push(cleanup),
             registerTransport: (child) => childTransports.push(child),
           })
         );
+      }
       const primary = reviewers.find(
         (reviewer) =>
           reviewer.reviewer.reviewerId === reviewerPlan.primaryReviewerId

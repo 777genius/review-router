@@ -20,6 +20,7 @@ import {
 import { readAdmittedGatewayCodexModelSettings } from '../../../src/control-plane/admitted-gateway-codex-model-settings';
 import type { ReviewReviewerPlanReviewerV1 } from '../../../src/control-plane/generated/review-action-v2/review-reviewer-plan';
 import type { AdmittedRuntimeConfig } from '../../../src/control-plane/runtime-config';
+import { parseAdmittedRuntimeConfig } from '../../../src/control-plane/runtime-config';
 
 jest.mock('../../../src/codex-oauth/codex-cli', () => ({
   prepareCodexCliBeforeAuthRead: jest.fn(),
@@ -71,6 +72,21 @@ describe('isolated Gateway reviewer sessions', () => {
       registerCleanup: (cleanup) => cleanups.push(cleanup),
       registerTransport: () => {},
     });
+
+  it('retains the server-issued per-reviewer dispatch map in admitted runtime config', () => {
+    const parent = parentRuntime();
+    const raw = '{"reviewer":"synthetic"}';
+    const admitted = parseAdmittedRuntimeConfig({
+      ...parent,
+      runtimeEnv: {
+        ...parent.runtimeEnv,
+        REVIEW_ROUTER_MODEL_DISPATCH_CAPABILITIES_JSON: raw,
+      },
+    });
+    expect(
+      admitted.runtimeEnv.REVIEW_ROUTER_MODEL_DISPATCH_CAPABILITIES_JSON
+    ).toBe(raw);
+  });
 
   it('does not borrow a global or primary profile for missing/malformed/unsupported captured lanes', () => {
     const primary = {

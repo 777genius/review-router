@@ -232,7 +232,7 @@ describe('protected GitLab account gateway runtime', () => {
     expect(close).toHaveBeenCalledWith('completed');
     expect(cleanup).toHaveBeenCalledTimes(1);
   });
-  it('binds a separate dispatch controller before each reviewer session', async () => {
+  it.each([false, true])('lanes=%s', async (relatedRequired) => {
     const second = {
       ...reviewer,
       reviewerId: 'second',
@@ -289,7 +289,9 @@ describe('protected GitLab account gateway runtime', () => {
       configVersion: 1,
       runtimeEnv: {
         [reviewerPlanContract.runtimeEnvKey]: '{}',
-        REVIEW_ROUTER_RELATED_TARGET_CONTEXT_REQUIRED: '1',
+        ...(relatedRequired
+          ? { REVIEW_ROUTER_RELATED_TARGET_CONTEXT_REQUIRED: '1' }
+          : {}),
         REVIEW_ROUTER_MODEL_DISPATCH_CAPABILITIES_JSON: canonicalJson({
           primary: c1,
           second: c2,

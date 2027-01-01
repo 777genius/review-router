@@ -100,10 +100,14 @@ export async function runGitLabAccountGatewayRuntime(input: {
     throw new Error('review_related_context_requirement_invalid');
   if (relatedRequired === '1' && !reviewerPlan)
     throw new Error('review_related_model_dispatch_plan_required');
+  const dispatchMapJson =
+    config.runtimeEnv[RELATED_TARGET_MODEL_DISPATCH_MAP_ENV];
+  if (dispatchMapJson !== undefined && !reviewerPlan)
+    throw new Error('review_related_model_dispatch_plan_required');
   const relatedDispatchMap =
-    relatedRequired === '1'
+    relatedRequired === '1' || dispatchMapJson !== undefined
       ? parseRelatedTargetModelDispatchMap({
-          raw: config.runtimeEnv[RELATED_TARGET_MODEL_DISPATCH_MAP_ENV],
+          raw: dispatchMapJson,
           reviewers: selectedReviewers,
         })
       : undefined;

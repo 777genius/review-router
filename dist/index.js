@@ -255017,6 +255017,43 @@ function canonicalJson20(value) {
   return JSON.stringify(value);
 }
 
+// src/codex-oauth/related-target-model-dispatch.ts
+var RELATED_TARGET_MODEL_DISPATCH_MAP_ENV = "REVIEW_ROUTER_MODEL_DISPATCH_CAPABILITIES_JSON";
+function parseRelatedTargetModelDispatchMap(input) {
+  const deny = () => {
+    throw new Error("review_related_model_dispatch_invalid");
+  };
+  if (!input.raw || input.reviewers.length < 1) return deny();
+  let value;
+  try {
+    value = JSON.parse(input.raw);
+  } catch {
+    return deny();
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value) || canonicalJson(value) !== input.raw)
+    return deny();
+  const expected = new Set(
+    input.reviewers.map((reviewer) => reviewer.reviewerId)
+  );
+  const map2 = value;
+  if (expected.size !== input.reviewers.length || Object.keys(map2).length !== expected.size || Object.keys(map2).some((id) => !expected.has(id)))
+    return deny();
+  const result2 = /* @__PURE__ */ new Map();
+  for (const reviewer of input.reviewers) {
+    if (!Object.hasOwn(map2, reviewer.reviewerId)) return deny();
+    let capability;
+    try {
+      capability = parseReviewModelDispatchCapability(map2[reviewer.reviewerId]);
+    } catch {
+      return deny();
+    }
+    if (capability.transport !== "account_gateway" || capability.providerIndex !== reviewer.providerIndex || capability.model !== reviewer.requestedModel && capability.configuredModel !== reviewer.requestedModel)
+      return deny();
+    result2.set(reviewer.reviewerId, capability);
+  }
+  return result2;
+}
+
 // src/codex-oauth/account-gateway-runtime.ts
 var import_child_process23 = require("child_process");
 var import_util37 = require("util");
@@ -255337,6 +255374,15 @@ async function runAccountGatewayRuntimeInternal(input, ports) {
     phase = "checkout_capability";
     const capability = await readCapability();
     const dispatchJson = capability.runtimeConfig.runtimeEnv[reviewModelDispatchContract.capabilityRuntimeEnvKey];
+    const planJson = capability.runtimeConfig.runtimeEnv[reviewerPlanContract.runtimeEnvKey];
+    const reviewerPlan = planJson === void 0 ? void 0 : parseReviewReviewerPlan(planJson);
+    const dispatchMapJson = capability.runtimeConfig.runtimeEnv[RELATED_TARGET_MODEL_DISPATCH_MAP_ENV];
+    if (dispatchMapJson !== void 0 && !reviewerPlan || dispatchJson !== void 0 && reviewerPlan)
+      throw new Error("account_gateway_model_dispatch_plan_invalid");
+    const reviewerDispatch = dispatchMapJson !== void 0 && reviewerPlan ? parseRelatedTargetModelDispatchMap({
+      raw: dispatchMapJson,
+      reviewers: reviewerPlan.reviewers
+    }) : void 0;
     if (dispatchJson)
       transport.setModelDispatch(
         new PreparedModelDispatch({
@@ -255347,8 +255393,6 @@ async function runAccountGatewayRuntimeInternal(input, ports) {
         })
       );
     run3.signal.throwIfAborted();
-    const planJson = capability.runtimeConfig.runtimeEnv[reviewerPlanContract.runtimeEnvKey];
-    const reviewerPlan = planJson === void 0 ? void 0 : parseReviewReviewerPlan(planJson);
     let review;
     if (reviewerPlan) {
       if (authorization.facts.providerVoteLanes.length !== reviewerPlan.reviewers.length || reviewerPlan.reviewers.some(
@@ -255373,18 +255417,39 @@ async function runAccountGatewayRuntimeInternal(input, ports) {
       });
       phase = "local_transport";
       const reviewers = [];
-      for (const reviewer of reviewerPlan.reviewers)
+      for (const reviewer of reviewerPlan.reviewers) {
+        const selectedDispatch = reviewerDispatch?.get(reviewer.reviewerId);
+        if (reviewerDispatch && !selectedDispatch)
+          throw new Error("account_gateway_model_dispatch_plan_invalid");
+        const laneConfig = selectedDispatch ? Object.freeze({
+          ...capability.runtimeConfig,
+          runtimeEnv: Object.freeze({
+            ...capability.runtimeConfig.runtimeEnv,
+            [reviewModelDispatchContract.capabilityRuntimeEnvKey]: JSON.stringify(selectedDispatch)
+          })
+        }) : capability.runtimeConfig;
         reviewers.push(
           await prepareAccountGatewayReviewerSession({
             apiUrl: input.apiUrl,
             authorization: () => controlPlane.currentAuthorization().authorizationToken,
-            runtimeConfig: capability.runtimeConfig,
+            runtimeConfig: laneConfig,
             reviewer,
+            ...selectedDispatch ? {
+              configureTransport: (child) => child.setModelDispatch(
+                new PreparedModelDispatch({
+                  apiUrl: input.apiUrl,
+                  capability: selectedDispatch,
+                  authorization: () => controlPlane.currentAuthorization(),
+                  fetchImpl: ports.fetchImpl
+                })
+              )
+            } : {},
             signal: run3.signal,
             registerCleanup: (cleanup) => childCleanups.push(cleanup),
             registerTransport: (child) => childTransports.push(child)
           })
         );
+      }
       const primary = reviewers.find(
         (reviewer) => reviewer.reviewer.reviewerId === reviewerPlan.primaryReviewerId
       );

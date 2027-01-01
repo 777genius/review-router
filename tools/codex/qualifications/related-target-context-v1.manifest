@@ -1,4 +1,5 @@
 # Candidate qualification. Release verifier must read every referenced byte from the exact action commit.
+# Local source-change evidence: related-target-context-v1-c77-evidence.md
 qualification_version=1
 capability=codex-related-target.v1
 extension_id=related-target-codex-context.v1
@@ -26,7 +27,7 @@ source_sha256.src/review-projection/domain/related-target-pairs.ts=36c7a0c691657
 source_sha256.src/control-plane/review-agent-profiles.json=4ad6fc8fdd0ebd3104946c3fbb51fedbecc43081591ca6378583e9980ed5e9e2
 source_sha256.src/codex-oauth/codex-cli.ts=b328fca4b694537f5c7dac5d31563518bd84aca65a99ba4938b6ee0645a49f1a
 source_sha256.src/codex-oauth/account-gateway-reviewer-session.ts=38540252b390020dea4b06cf178ae3eb9530d6d36056751deacb91444e7368fa
-source_sha256.src/codex-oauth/gitlab-account-gateway-runtime.ts=e6e35116125798e24bea55a17a1e78ba4eefa9090823b2245e48c66d1c405eb0
+source_sha256.src/codex-oauth/gitlab-account-gateway-runtime.ts=d6a2217154781a6a8d80d1072dbb989718d367583af3b901aeb38afc41927f0a
 source_sha256.src/control-plane/approved-review-agent.ts=4a943449511e92ed6ad2fe04a2633e4cf712f9f1081423d423d6f8ac909f2f0c
 source_sha256.__tests__/integration/codex-related-target-real-cli.test.ts=770712477120709366c86e3568d050d2fa551f94f519005d79240fd46dd89626
 source_sha256.__tests__/unit/providers/codex-related-target-output.test.ts=c1fe62d9120260cfcd0f4d64703500f12b1701530794f1c4b1a8822619120ae4
